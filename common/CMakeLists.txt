@@ -148,6 +148,7 @@ set(common_incs_impl
   include/pcl/common/impl/generate.hpp
   include/pcl/common/impl/projection_matrix.hpp
   include/pcl/common/impl/accumulators.hpp
+  include/pcl/common/impl/rvv_math.hpp
 )
 
 set(impl_incs
