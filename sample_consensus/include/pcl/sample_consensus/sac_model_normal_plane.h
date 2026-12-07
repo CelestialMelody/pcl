@@ -46,6 +46,10 @@
 #include <pcl/sample_consensus/sac_model_plane.h>
 #include <pcl/sample_consensus/model_types.h>
 
+#if defined (__RVV10__)
+#include <optional>
+#endif
+
 namespace pcl
 {
   /** \brief SampleConsensusModelNormalPlane defines a model for 3D plane
@@ -191,6 +195,13 @@ namespace pcl
       countWithinDistanceAVX (const Eigen::VectorXf &model_coefficients,
                               const double threshold,
                               std::size_t i = 0) const;
+#endif
+
+#if defined (__RVV10__)
+      /** \brief Count inliers with RVV when the input layout and parameters allow it. */
+      std::optional<std::size_t>
+      countWithinDistanceRVV (const Eigen::VectorXf &model_coefficients,
+                              double threshold) const;
 #endif
   };
 }

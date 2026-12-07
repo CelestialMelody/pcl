@@ -47,6 +47,10 @@
 #include <immintrin.h> // for __m256
 #endif // ifdef __AVX__
 
+#if defined (__RVV10__)
+#include <riscv_vector.h>
+#endif
+
 #include <pcl/sample_consensus/sac_model.h>
 #include <pcl/sample_consensus/model_types.h>
 
@@ -321,6 +325,26 @@ inline __m128 dist4 (const std::size_t i, const __m128 &a_vec, const __m128 &b_v
 #endif // ifdef __SSE__
 
 #undef PCLAT
+
+#if defined (__RVV10__)
+      /** \brief Distance to the plane for coordinates already loaded by the caller. */
+      static inline vfloat32m2_t
+      distRVV_f32m2 (vfloat32m2_t x,
+                     vfloat32m2_t y,
+                     vfloat32m2_t z,
+                     float a,
+                     float b,
+                     float c,
+                     float d,
+                     std::size_t vl)
+      {
+        auto distance = __riscv_vfmv_v_f_f32m2 (d, vl);
+        distance = __riscv_vfmacc_vf_f32m2 (distance, a, x, vl);
+        distance = __riscv_vfmacc_vf_f32m2 (distance, b, y, vl);
+        distance = __riscv_vfmacc_vf_f32m2 (distance, c, z, vl);
+        return __riscv_vfsgnjx_vv_f32m2 (distance, distance, vl);
+      }
+#endif
 
     private:
       /** \brief Check if a sample of indices results in a good sample of points

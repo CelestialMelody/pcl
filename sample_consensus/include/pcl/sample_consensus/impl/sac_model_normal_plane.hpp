@@ -44,6 +44,112 @@
 #include <pcl/sample_consensus/sac_model_normal_plane.h>
 #include <pcl/common/common.h> // for getAngle3D
 
+#if defined (__RVV10__)
+#include <pcl/common/impl/rvv_math.hpp>
+#include <pcl/rvv_point_load.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+
+namespace pcl::detail {
+
+template <typename PointT, typename NormalT>
+inline constexpr bool normalPlaneRVVLayoutCompatible =
+    std::is_same_v<std::make_unsigned_t<pcl::index_t>, std::uint32_t> &&
+    pcl::rvv::kRVVXYZAoSPointCompatible<PointT> &&
+    pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z> &&
+    pcl::rvv::kRVVAlignedFloatFields<NormalT, pcl::fields::normal_x, pcl::fields::normal_y,
+                                          pcl::fields::normal_z, pcl::fields::curvature>;
+
+} // namespace pcl::detail
+
+template <typename PointT, typename NormalT>
+inline std::optional<std::size_t>
+pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVV(
+    const Eigen::VectorXf& coefficients, double threshold) const
+{
+  if constexpr (pcl::detail::normalPlaneRVVLayoutCompatible<PointT, NormalT>) {
+    const auto& points = *input_;
+    const auto& normals = *normals_;
+    const auto& indices = *indices_;
+    const double normal_weight = normal_distance_weight_;
+
+    // Each index must identify a record in both clouds, as in the standard path.
+    constexpr float max_float = std::numeric_limits<float>::max();
+    if (points.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT>() ||
+        normals.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<NormalT>() ||
+        !(std::abs(threshold) <= max_float) || !std::isfinite(normal_weight))
+      return std::nullopt;
+
+    // For a valid plane, the model coefficients supply a unit normal.
+    const Eigen::Vector3f plane = coefficients.head<3>();
+    const float plane_norm_sq = plane.squaredNorm();
+    constexpr float min_norm_sq = std::numeric_limits<float>::min();
+    if (!(plane_norm_sq >= min_norm_sq && plane_norm_sq <= max_float))
+      return std::nullopt;
+    const float float_threshold = static_cast<float>(threshold);
+    const float weight_scale = static_cast<float>(normal_weight);
+
+    const auto* point_base = reinterpret_cast<const std::uint8_t*>(points.points.data());
+    const auto* normal_base = reinterpret_cast<const std::uint8_t*>(normals.points.data());
+    const auto* index_base = reinterpret_cast<const std::uint32_t*>(indices.data());
+
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < indices.size();) {
+      const std::size_t vl = __riscv_vsetvl_e32m2(indices.size() - i);
+      const auto index = __riscv_vle32_v_u32m2(index_base + i, vl);
+      const auto point_offsets = pcl::rvv_load::byte_offsets_u32m2<PointT>(index, vl);
+      const auto normal_offsets = pcl::rvv_load::byte_offsets_u32m2<NormalT>(index, vl);
+
+      const auto nx = pcl::rvv_load::indexed_load_field_f32m2<NormalT, pcl::fields::normal_x>(
+          normal_base, normal_offsets, vl);
+      const auto ny = pcl::rvv_load::indexed_load_field_f32m2<NormalT, pcl::fields::normal_y>(
+          normal_base, normal_offsets, vl);
+      const auto nz = pcl::rvv_load::indexed_load_field_f32m2<NormalT, pcl::fields::normal_z>(
+          normal_base, normal_offsets, vl);
+
+      // Use the supplied unit normals. The acute angle propagates non-finite dots as NaN.
+      const auto angle = pcl::getAcuteAngle3DRVV_f32m2(
+          nx, ny, nz,
+          __riscv_vfmv_v_f_f32m2(plane[0], vl),
+          __riscv_vfmv_v_f_f32m2(plane[1], vl),
+          __riscv_vfmv_v_f_f32m2(plane[2], vl),
+          vl);
+
+      vfloat32m2_t px, py, pz;
+      using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
+      if constexpr (XYZ::kY == XYZ::kX + sizeof(float) && XYZ::kZ == XYZ::kY + sizeof(float)) {
+        pcl::rvv_load::indexed_load3_seg_f32m2(
+            reinterpret_cast<const float*>(point_base + XYZ::kX), point_offsets, vl, px, py, pz);
+      }
+      else {
+        pcl::rvv_load::indexed_load3_fields_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
+            point_base, point_offsets, vl, px, py, pz);
+      }
+      const auto euclidean = SampleConsensusModelPlane<PointT>::distRVV_f32m2(
+          px, py, pz, plane[0], plane[1], plane[2], coefficients[3], vl);
+      const auto curvature = pcl::rvv_load::indexed_load_field_f32m2<NormalT, pcl::fields::curvature>(
+          normal_base, normal_offsets, vl);
+
+      // Use a float weight and threshold. Rounding can change borderline decisions.
+      const auto weight = __riscv_vfmul_vf_f32m2(
+          __riscv_vfrsub_vf_f32m2(curvature, 1.0f, vl), weight_scale, vl);
+      const auto distance = __riscv_vfmacc_vv_f32m2(
+          __riscv_vfmul_vv_f32m2(weight, angle, vl),
+          __riscv_vfrsub_vf_f32m2(weight, 1.0f, vl), euclidean, vl);
+      const auto abs_distance = __riscv_vfsgnjx_vv_f32m2(distance, distance, vl);
+      const auto within = __riscv_vmflt_vf_f32m2_b16(abs_distance, float_threshold, vl);
+      count += __riscv_vcpop_m_b16(within, vl);
+      i += vl;
+    }
+    return count;
+  }
+  return std::nullopt;
+}
+#endif
+
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 template <typename PointT, typename PointNT> void
 pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistance (
@@ -119,9 +225,11 @@ pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::countWithinDistance (
   return countWithinDistanceAVX (model_coefficients, threshold);
 #elif defined (__SSE__) && defined (__SSE2__) && defined (__SSE4_1__)
   return countWithinDistanceSSE (model_coefficients, threshold);
-#else
-  return countWithinDistanceStandard (model_coefficients, threshold);
+#elif defined (__RVV10__)
+  if (const auto count = countWithinDistanceRVV (model_coefficients, threshold))
+    return *count;
 #endif
+  return countWithinDistanceStandard (model_coefficients, threshold);
 }
 
 //////////////////////////////////////////////////////////////////////////
