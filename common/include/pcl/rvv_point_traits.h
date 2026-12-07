@@ -48,6 +48,18 @@ struct RVVFloatFieldLayout<PointT, Field, true>
                      float> &&
       pcl::traits::datatype<PointT, Field>::decomposed::value == 1> {};
 
+/** \brief Registered scalar float fields with aligned offsets in a standard-layout point record. */
+template <typename PointT, typename... Fields>
+inline constexpr bool kRVVAlignedFloatFields = [] {
+  // Query byte offsets after confirming that all requested fields are registered floats.
+  if constexpr ((RVVFloatFieldLayout<PointT, Fields>::value && ...)) {
+    return std::is_standard_layout_v<PointT> && alignof(PointT) >= alignof(float) &&
+           sizeof(PointT) % alignof(float) == 0 &&
+           ((pcl::traits::offset<PointT, Fields>::value % alignof(float) == 0) && ...);
+  }
+  return false;
+}();
+
 /** \brief PCL traits gate for point types with registered single-float x/y/z.
  *
  * Use this when an RVV algorithm needs the semantic guarantee that the current
