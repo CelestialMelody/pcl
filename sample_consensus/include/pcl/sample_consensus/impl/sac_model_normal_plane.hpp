@@ -47,30 +47,27 @@
 #if defined (__RVV10__)
 #include <pcl/common/impl/rvv_math.hpp>
 #include <pcl/rvv_point_load.h>
+#include <pcl/rvv_point_traits.h>
 
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
 
-namespace pcl::detail {
-
-template <typename PointT, typename NormalT>
-inline constexpr bool normalPlaneRVVLayoutCompatible =
-    std::is_same_v<std::make_unsigned_t<pcl::index_t>, std::uint32_t> &&
-    pcl::rvv::kRVVXYZAoSPointCompatible<PointT> &&
-    pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z> &&
-    pcl::rvv::kRVVAlignedFloatFields<NormalT, pcl::fields::normal_x, pcl::fields::normal_y,
-                                          pcl::fields::normal_z, pcl::fields::curvature>;
-
-} // namespace pcl::detail
-
 template <typename PointT, typename NormalT>
 inline std::optional<std::size_t>
 pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVV(
     const Eigen::VectorXf& coefficients, double threshold) const
 {
-  if constexpr (pcl::detail::normalPlaneRVVLayoutCompatible<PointT, NormalT>) {
+  using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
+  // Indexed loads also require the point records themselves to be standard-layout
+  // and float-aligned, in addition to the registered XYZ layout.
+  if constexpr (std::is_same_v<std::make_unsigned_t<pcl::index_t>, std::uint32_t> &&
+                XYZ::value && std::is_standard_layout_v<PointT> &&
+                alignof(PointT) >= alignof(float) &&
+                pcl::rvv::kRVVAlignedFloatFields<NormalT, pcl::fields::normal_x,
+                                                pcl::fields::normal_y, pcl::fields::normal_z,
+                                                pcl::fields::curvature>) {
     const auto& points = *input_;
     const auto& normals = *normals_;
     const auto& indices = *indices_;
@@ -119,7 +116,6 @@ pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVV(
           vl);
 
       vfloat32m2_t px, py, pz;
-      using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
       if constexpr (XYZ::kY == XYZ::kX + sizeof(float) && XYZ::kZ == XYZ::kY + sizeof(float)) {
         pcl::rvv_load::indexed_load3_seg_f32m2(
             reinterpret_cast<const float*>(point_base + XYZ::kX), point_offsets, vl, px, py, pz);

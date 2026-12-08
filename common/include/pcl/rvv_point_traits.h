@@ -156,26 +156,19 @@ struct RVVXYZNormalFloatLayout : std::false_type {};
 
 template <typename PointT>
 struct RVVXYZNormalFloatLayout<PointT, true, true> {
-  using Pod = typename pcl::traits::POD<PointT>::type;
+  using XYZLayout = RVVXYZAoSFloatLayout<PointT>;
+  using NormalLayout = RVVNormalFloatLayout<PointT>;
+  using Pod = typename XYZLayout::Pod;
 
-  static constexpr std::size_t kX = pcl::traits::offset<PointT, pcl::fields::x>::value;
-  static constexpr std::size_t kY = pcl::traits::offset<PointT, pcl::fields::y>::value;
-  static constexpr std::size_t kZ = pcl::traits::offset<PointT, pcl::fields::z>::value;
-  static constexpr std::size_t kNX =
-      pcl::traits::offset<PointT, pcl::fields::normal_x>::value;
-  static constexpr std::size_t kNY =
-      pcl::traits::offset<PointT, pcl::fields::normal_y>::value;
-  static constexpr std::size_t kNZ =
-      pcl::traits::offset<PointT, pcl::fields::normal_z>::value;
+  static constexpr std::size_t kX = XYZLayout::kX;
+  static constexpr std::size_t kY = XYZLayout::kY;
+  static constexpr std::size_t kZ = XYZLayout::kZ;
+  static constexpr std::size_t kNX = NormalLayout::kNormalX;
+  static constexpr std::size_t kNY = NormalLayout::kNormalY;
+  static constexpr std::size_t kNZ = NormalLayout::kNormalZ;
 
   static constexpr bool value =
-      RVVXYZAoSFloatLayout<PointT>::value &&
-      RVVFloatFieldLayout<PointT, pcl::fields::normal_x>::value &&
-      RVVFloatFieldLayout<PointT, pcl::fields::normal_y>::value &&
-      RVVFloatFieldLayout<PointT, pcl::fields::normal_z>::value &&
-      std::is_standard_layout_v<Pod> && sizeof(PointT) == sizeof(Pod) &&
-      sizeof(PointT) % alignof(float) == 0 && kX % alignof(float) == 0 &&
-      kY % alignof(float) == 0 && kZ % alignof(float) == 0 &&
+      XYZLayout::value && NormalLayout::value &&
       kNX % alignof(float) == 0 && kNY % alignof(float) == 0 &&
       kNZ % alignof(float) == 0;
 };
@@ -191,13 +184,13 @@ namespace detail {
  * traits offsets.
  */
 template <typename PointT, typename = void>
-struct RVVXYZFloatLayout : std::false_type {};
+struct XYZFloatMemberLayout : std::false_type {};
 
 template <typename PointT>
-struct RVVXYZFloatLayout<PointT,
-                         std::void_t<decltype(std::declval<PointT>().x),
-                                     decltype(std::declval<PointT>().y),
-                                     decltype(std::declval<PointT>().z)>>
+struct XYZFloatMemberLayout<PointT,
+                            std::void_t<decltype(std::declval<PointT>().x),
+                                        decltype(std::declval<PointT>().y),
+                                        decltype(std::declval<PointT>().z)>>
 : std::bool_constant<
       std::is_standard_layout_v<PointT> &&
       std::is_same_v<RVVFieldScalar<decltype(std::declval<PointT>().x)>, float> &&
@@ -215,7 +208,7 @@ struct RVVXYZFloatLayout<PointT,
  * semantics.
  */
 template <typename PointT>
-inline constexpr bool kRVVXYZPointCompatible = detail::RVVXYZFloatLayout<PointT>::value;
+inline constexpr bool kRVVXYZPointCompatible = detail::XYZFloatMemberLayout<PointT>::value;
 
 /** \brief Variable-template form of \c RVVXYZAoSFloatLayout<PointT>::value. */
 template <typename PointT>
