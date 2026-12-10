@@ -83,6 +83,31 @@ getAcuteAngle3DRVV_f32m2(vfloat32m2_t x1,
   return detail::acosRVVFromOneMinusDot(bounded_u, vl);
 }
 
+/** \brief Approximate the acute angle in radians to one unit direction.
+ * The first direction varies by lane. The three scalar coefficients give the
+ * second direction shared by all lanes. The dot uses the same float operation
+ * order and non-finite handling as the two-vector form.
+ */
+inline vfloat32m2_t
+getAcuteAngle3DRVV_f32m2(vfloat32m2_t x,
+                        vfloat32m2_t y,
+                        vfloat32m2_t z,
+                        float a,
+                        float b,
+                        float c,
+                        std::size_t vl)
+{
+  auto dot = __riscv_vfmul_vf_f32m2(x, a, vl);
+  dot = __riscv_vfmacc_vf_f32m2(dot, b, y, vl);
+  dot = __riscv_vfmacc_vf_f32m2(dot, c, z, vl);
+  const auto abs_dot = __riscv_vfsgnjx_vv_f32m2(dot, dot, vl);
+  // Keep u in masked-off lanes so that non-finite dots still yield NaN angles.
+  const auto u = __riscv_vfrsub_vf_f32m2(abs_dot, 1.0f, vl);
+  const auto finite = __riscv_vmflt_vf_f32m2_b16(abs_dot, std::numeric_limits<float>::infinity(), vl);
+  const auto bounded_u = __riscv_vfmax_vf_f32m2_mu(finite, u, u, 0.0f, vl);
+  return detail::acosRVVFromOneMinusDot(bounded_u, vl);
+}
+
 } // namespace pcl
 
 #endif // __RVV10__

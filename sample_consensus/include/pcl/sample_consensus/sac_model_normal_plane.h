@@ -202,6 +202,11 @@ namespace pcl
       std::optional<std::size_t>
       countWithinDistanceRVV (const Eigen::VectorXf &model_coefficients,
                               double threshold) const;
+
+      template <typename XYZ>
+      std::optional<std::size_t>
+      countWithinDistanceRVVKernel (const Eigen::VectorXf &model_coefficients,
+                                    double threshold) const;
 #endif
   };
 }
