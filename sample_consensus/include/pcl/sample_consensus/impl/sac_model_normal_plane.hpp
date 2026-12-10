@@ -4,7 +4,7 @@
  *  Point Cloud Library (PCL) - www.pointclouds.org
  *  Copyright (c) 2009-2010, Willow Garage, Inc.
  *  Copyright (c) 2012-, Open Perception, Inc.
- *  
+ *
  *  All rights reserved.
  *
  *  Redistribution and use in source and binary forms, with or without
@@ -157,6 +157,106 @@ pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVVKer
   }
   return count;
 }
+
+template <typename PointT, typename PointNT> bool
+pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistanceRVV (
+      const Eigen::Vector4f &coeff, float offset, double threshold, Indices &inliers)
+{
+  using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
+  if constexpr (std::is_same_v<std::make_unsigned_t<index_t>, std::uint32_t> &&
+                XYZ::value && std::is_standard_layout_v<PointT> &&
+                alignof(PointT) >= alignof(float) &&
+                pcl::rvv::kRVVAlignedFloatFields<PointNT, pcl::fields::normal_x,
+                                                pcl::fields::normal_y, pcl::fields::normal_z,
+                                                pcl::fields::curvature>)
+    return selectWithinDistanceRVVKernel<XYZ> (coeff, offset, threshold, inliers);
+  return false;
+}
+
+template <typename PointT, typename PointNT>
+template <typename XYZ> bool
+pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistanceRVVKernel (
+      const Eigen::Vector4f &coeff, float offset, double threshold, Indices &inliers)
+{
+  const auto& indices = *indices_;
+  const double normal_weight = normal_distance_weight_;
+  constexpr float magnitude_limit = std::numeric_limits<float>::max() / 16.0f;
+  if (input_->size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT>() ||
+      normals_->size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointNT>() ||
+      !(std::abs(offset) <= magnitude_limit && threshold > 0.0 && threshold <= magnitude_limit &&
+        normal_weight >= 0.0 && normal_weight <= 1.0))
+    return false;
+
+  const float float_threshold = static_cast<float>(threshold);
+  const float weight_scale = static_cast<float>(normal_weight);
+  const auto* point_base = reinterpret_cast<const std::uint8_t*>(input_->points.data());
+  const auto* normal_base = reinterpret_cast<const std::uint8_t*>(normals_->points.data());
+  // Reuse the output buffers and size them for the maximum possible number of inliers.
+  inliers.resize(indices.size());
+  error_sqr_dists_.resize(indices.size());
+  std::size_t written = 0;
+  for (std::size_t i = 0; i < indices.size();) {
+    const std::size_t vl = __riscv_vsetvl_e32m2(indices.size() - i);
+    const auto* source_indices = indices.data() + i;
+    const auto index = __riscv_vle32_v_u32m2(
+        reinterpret_cast<const std::uint32_t*>(source_indices), vl);
+    const auto point_offsets = pcl::rvv_load::byte_offsets_u32m2<PointT>(index, vl);
+    vfloat32m2_t x, y, z;
+    if constexpr (XYZ::kY == XYZ::kX + sizeof(float) && XYZ::kZ == XYZ::kY + sizeof(float)) {
+      pcl::rvv_load::indexed_load3_seg_f32m2(
+          reinterpret_cast<const float*>(point_base + XYZ::kX), point_offsets, vl, x, y, z);
+    }
+    else {
+      pcl::rvv_load::indexed_load3_fields_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
+          point_base, point_offsets, vl, x, y, z);
+    }
+    const auto euclidean = SampleConsensusModelPlane<PointT>::distRVV_f32m2(
+        x, y, z, coeff[0], coeff[1], coeff[2], offset, vl);
+    const auto normal_offsets = pcl::rvv_load::byte_offsets_u32m2<PointNT>(index, vl);
+    using NormalLayout = pcl::rvv::RVVNormalFloatLayout<PointNT>;
+    vfloat32m2_t nx, ny, nz;
+    if constexpr (NormalLayout::kNormalY == NormalLayout::kNormalX + sizeof(float) &&
+                  NormalLayout::kNormalZ == NormalLayout::kNormalY + sizeof(float)) {
+      pcl::rvv_load::indexed_load3_seg_f32m2(
+          reinterpret_cast<const float*>(normal_base + NormalLayout::kNormalX), normal_offsets, vl,
+          nx, ny, nz);
+    }
+    else {
+      pcl::rvv_load::indexed_load3_fields_f32m2<
+          PointNT, NormalLayout::kNormalX, NormalLayout::kNormalY, NormalLayout::kNormalZ>(
+          normal_base, normal_offsets, vl, nx, ny, nz);
+    }
+    const auto curvature = pcl::rvv_load::indexed_load_field_f32m2<PointNT, pcl::fields::curvature>(
+        normal_base, normal_offsets, vl);
+    // The acute angle approximation uses the supplied unit directions.
+    const auto angle = pcl::getAcuteAngle3DRVV_f32m2(
+        nx, ny, nz,
+        __riscv_vfmv_v_f_f32m2(coeff[0], vl), __riscv_vfmv_v_f_f32m2(coeff[1], vl),
+        __riscv_vfmv_v_f_f32m2(coeff[2], vl), vl);
+    const auto weight = __riscv_vfmul_vf_f32m2(
+        __riscv_vfrsub_vf_f32m2(curvature, 1.0f, vl), weight_scale, vl);
+    const auto distance = __riscv_vfmacc_vv_f32m2(
+        __riscv_vfmul_vv_f32m2(weight, angle, vl),
+        __riscv_vfrsub_vf_f32m2(weight, 1.0f, vl), euclidean, vl);
+    const auto abs_distance = __riscv_vfsgnjx_vv_f32m2(distance, distance, vl);
+    // Float conversion, FMA and the angle approximation can affect borderline decisions.
+    const auto selected = __riscv_vmflt_vf_f32m2_b16(abs_distance, float_threshold, vl);
+    const std::size_t packed = __riscv_vcpop_m_b16(selected, vl);
+    if (packed != 0) {
+      const auto packed_index = packed == vl ? index : __riscv_vcompress_vm_u32m2(index, selected, vl);
+      const auto packed_distance = packed == vl ? abs_distance
+          : __riscv_vcompress_vm_f32m2(abs_distance, selected, vl);
+      __riscv_vse32_v_u32m2(reinterpret_cast<std::uint32_t*>(inliers.data() + written), packed_index, packed);
+      __riscv_vse64_v_f64m4(error_sqr_dists_.data() + written,
+                            __riscv_vfwcvt_f_f_v_f64m4(packed_distance, packed), packed);
+      written += packed;
+    }
+    i += vl;
+  }
+  inliers.resize(written);
+  error_sqr_dists_.resize(written);
+  return true;
+}
 #endif
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -182,6 +282,12 @@ pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistance (
   Eigen::Vector4f coeff = model_coefficients;
   coeff[3] = 0.0f;
 
+#if defined (__RVV10__)
+  // Preserve the standard path when the output aliases the model indices.
+  if (&inliers != indices_.get() &&
+      selectWithinDistanceRVV (coeff, model_coefficients[3], threshold, inliers))
+    return;
+#endif
   inliers.clear ();
   error_sqr_dists_.clear ();
   inliers.reserve (indices_->size ());
@@ -205,7 +311,7 @@ pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistance (
     // Weight with the point curvature. On flat surfaces, curvature -> 0, which means the normal will have a higher influence
     double weight = normal_distance_weight_ * (1.0 - nt.curvature);
 
-    double distance = std::abs (weight * d_normal + (1.0 - weight) * d_euclid); 
+    double distance = std::abs (weight * d_normal + (1.0 - weight) * d_euclid);
     if (distance < threshold)
     {
       // Returns the indices of the points whose distances are smaller than the threshold

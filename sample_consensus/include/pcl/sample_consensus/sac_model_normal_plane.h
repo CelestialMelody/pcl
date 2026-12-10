@@ -208,6 +208,19 @@ namespace pcl
       countWithinDistanceRVVKernel (const Eigen::VectorXf &model_coefficients,
                                     double threshold) const;
 #endif
+
+#if defined (__RVV10__)
+    private:
+      // A false result delegates the full input to the standard path.
+      bool
+      selectWithinDistanceRVV (const Eigen::Vector4f &coeff, float offset,
+                               double threshold, Indices &inliers);
+
+      template <typename XYZ>
+      bool
+      selectWithinDistanceRVVKernel (const Eigen::Vector4f &coeff, float offset,
+                                     double threshold, Indices &inliers);
+#endif
   };
 }
 
