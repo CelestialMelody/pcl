@@ -200,6 +200,40 @@ template <std::size_t kStrideBytes,
           std::size_t kYOff,
           std::size_t kZOff>
 inline void
+strided_load3_f32m1(const std::uint8_t* base_u8,
+                    const std::size_t vl,
+                    vfloat32m1_t& vx,
+                    vfloat32m1_t& vy,
+                    vfloat32m1_t& vz)
+{
+  static_assert(kStrideBytes % alignof(float) == 0,
+                "Stride must be aligned for float loads.");
+  static_assert(kXOff % alignof(float) == 0 && kYOff % alignof(float) == 0 &&
+                    kZOff % alignof(float) == 0,
+                "Field offsets must be aligned for float loads.");
+
+  constexpr auto stride = static_cast<std::ptrdiff_t>(kStrideBytes);
+  const auto* xptr = reinterpret_cast<const float*>(base_u8 + kXOff);
+  if constexpr (kYOff == kXOff + sizeof(float) && kZOff == kYOff + sizeof(float)) {
+    const auto fields = __riscv_vlsseg3e32_v_f32m1x3(xptr, stride, vl);
+    vx = __riscv_vget_v_f32m1x3_f32m1(fields, 0);
+    vy = __riscv_vget_v_f32m1x3_f32m1(fields, 1);
+    vz = __riscv_vget_v_f32m1x3_f32m1(fields, 2);
+  }
+  else {
+    const auto* yptr = reinterpret_cast<const float*>(base_u8 + kYOff);
+    const auto* zptr = reinterpret_cast<const float*>(base_u8 + kZOff);
+    vx = __riscv_vlse32_v_f32m1(xptr, stride, vl);
+    vy = __riscv_vlse32_v_f32m1(yptr, stride, vl);
+    vz = __riscv_vlse32_v_f32m1(zptr, stride, vl);
+  }
+}
+
+template <std::size_t kStrideBytes,
+          std::size_t kXOff,
+          std::size_t kYOff,
+          std::size_t kZOff>
+inline void
 strided_load3_f32m2(const std::uint8_t* base_u8,
                     const std::size_t vl,
                     vfloat32m2_t& vx,

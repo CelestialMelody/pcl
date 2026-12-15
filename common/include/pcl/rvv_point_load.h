@@ -27,9 +27,9 @@ namespace pcl {
  * map to one fixed instruction strategy each (no `if constexpr` dispatch). Use these in
  * micro-benchmarks to compare e.g. `vlsseg3e32` vs 3×`vlse32`, or `vluxseg3ei32` vs
  * 3×`vluxei32`, fairly.
- * - **Dispatch**: `strided_load3_f32m2` and `indexed_load3_f32m2` select a segment
- *   load for three consecutive floats in the requested order. Otherwise they load
- *   each field separately. Use the explicit primitives to force either strategy.
+ * - **Dispatch**: `strided_load3_f32m1`, `strided_load3_f32m2` and
+ *   `indexed_load3_f32m2` select a segment load for three consecutive floats in the
+ *   requested order. Otherwise they load each field separately.
  * - **Point traits** (`RVVCoordScalar`, `kRVVXYZPointCompatible`) are thin aliases to
  *   `pcl/rvv_point_traits.h`; they gate
  *   `offsetof(PointT, x|y|z)` + float RVV paths; they align with the \c static_assert
@@ -130,6 +130,22 @@ indexed_load3_f32m2(const std::uint8_t* base_u8,
                     vfloat32m2_t& vx,
                     vfloat32m2_t& vy,
                     vfloat32m2_t& vz);
+
+/** \brief Read three float fields per record into e32,m1 vectors.
+ * \param[in] base_u8 Start of the first record, before applying the byte offsets.
+ * \param[in] vl Active record count, bounded by VLMAX for e32,m1.
+ * \param[out] vx,vy,vz Fields in the requested order.
+ */
+template <std::size_t kStrideBytes,
+          std::size_t kXOff,
+          std::size_t kYOff,
+          std::size_t kZOff>
+void
+strided_load3_f32m1(const std::uint8_t* base_u8,
+                    std::size_t vl,
+                    vfloat32m1_t& vx,
+                    vfloat32m1_t& vy,
+                    vfloat32m1_t& vz);
 
 template <std::size_t kStrideBytes,
           std::size_t kXOff,
