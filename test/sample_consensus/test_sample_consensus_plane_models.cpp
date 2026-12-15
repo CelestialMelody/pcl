@@ -316,6 +316,34 @@ TEST (SampleConsensusModelPlane, RMSAC)
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+TEST (SampleConsensusModelNormalPlane, CountAndSelectRepeatedIndices)
+{
+  auto cloud = pcl::make_shared<PointCloud<PointXYZ>> (22, 1);
+  auto normals = pcl::make_shared<PointCloud<Normal>> (22, 1);
+  for (std::size_t i = 0; i < cloud->size (); ++i) {
+    (*cloud)[i] = PointXYZ (0.0f, 0.0f, 1.0f);
+    (*normals)[i] = Normal (0.0f, 0.0f, 1.0f, 0.0f);
+  }
+
+  // Point 5 lies on the plane but its perpendicular normal excludes it.
+  (*cloud)[5].z = 0.0f;
+  (*normals)[5] = Normal (1.0f, 0.0f, 0.0f, 0.0f);
+  (*cloud)[18].z = 0.125f;
+  (*cloud)[20].z = 0.0f;
+  const Indices indices{18, 1, 3, 5, 7, 20, 9, 11, 13, 15, 18, 17, 19, 21, 1, 3, 20};
+  SampleConsensusModelNormalPlane<PointXYZ, Normal> model (cloud, indices);
+  model.setInputNormals (normals);
+  model.setNormalDistanceWeight (0.25);
+
+  const Eigen::Vector4f plane (0.0f, 0.0f, 1.0f, 0.0f);
+  const Indices expected{18, 20, 18, 20};
+  EXPECT_EQ (expected.size (), model.countWithinDistance (plane, 0.2));
+  Indices selected{1};
+  model.selectWithinDistance (plane, 0.2, selected);
+  EXPECT_EQ (expected, selected);
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 TEST (SampleConsensusModelNormalPlane, RANSAC)
 {
   srand (0);
