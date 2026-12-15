@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -88,6 +89,36 @@ TEST(RVVMath, AcuteAngleMatchesClampedDotForUnitVectors)
     // Rounding the diagonal dot product just below one adds about 3.45e-4 rad.
     const double tolerance = i == ax.size() - 1 ? 4e-4 : kAcosTolerance;
     EXPECT_NEAR(output[i], std::min(angle, pi - angle), tolerance);
+  }
+}
+
+TEST(RVVMath, AcuteAnglePreservesNonFiniteDots)
+{
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::array x{1.0f, inf, -inf, std::numeric_limits<float>::quiet_NaN(), -1.0f};
+  std::array<float, x.size()> paired{}, shared{};
+  for (std::size_t i = 0; i < x.size();) {
+    const auto vl = __riscv_vsetvl_e32m2(x.size() - i);
+    const auto vx = __riscv_vle32_v_f32m2(x.data() + i, vl);
+    const auto zero = __riscv_vfmv_v_f_f32m2(0.0f, vl);
+    const auto one = __riscv_vfmv_v_f_f32m2(1.0f, vl);
+    const auto a = pcl::getAcuteAngle3DRVV_f32m2(vx, zero, zero, one, zero, zero, vl);
+    const auto b = pcl::getAcuteAngle3DRVV_f32m2(vx, zero, zero, 1.0f, 0.0f, 0.0f, vl);
+    __riscv_vse32_v_f32m2(paired.data() + i, a, vl);
+    __riscv_vse32_v_f32m2(shared.data() + i, b, vl);
+    i += vl;
+  }
+
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    SCOPED_TRACE(i);
+    if (std::isfinite(x[i])) {
+      EXPECT_EQ(0.0f, paired[i]);
+      EXPECT_EQ(0.0f, shared[i]);
+    }
+    else {
+      EXPECT_TRUE(std::isnan(paired[i]));
+      EXPECT_TRUE(std::isnan(shared[i]));
+    }
   }
 }
 
