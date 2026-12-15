@@ -113,17 +113,9 @@ pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVVKer
     const auto normal_offsets = pcl::rvv_load::byte_offsets_u32m2<NormalT>(index, vl);
 
     vfloat32m2_t nx, ny, nz;
-    if constexpr (NormalLayout::kNormalY == NormalLayout::kNormalX + sizeof(float) &&
-                  NormalLayout::kNormalZ == NormalLayout::kNormalY + sizeof(float)) {
-      pcl::rvv_load::indexed_load3_seg_f32m2(
-          reinterpret_cast<const float*>(normal_base + NormalLayout::kNormalX),
-          normal_offsets, vl, nx, ny, nz);
-    }
-    else {
-      pcl::rvv_load::indexed_load3_fields_f32m2<
-          NormalT, NormalLayout::kNormalX, NormalLayout::kNormalY, NormalLayout::kNormalZ>(
-          normal_base, normal_offsets, vl, nx, ny, nz);
-    }
+    pcl::rvv_load::indexed_load3_f32m2<
+        NormalT, NormalLayout::kNormalX, NormalLayout::kNormalY, NormalLayout::kNormalZ>(
+        normal_base, normal_offsets, vl, nx, ny, nz);
 
     // Use the supplied unit normals. The acute angle propagates non-finite dots as NaN.
     const auto angle = pcl::getAcuteAngle3DRVV_f32m2(
@@ -131,14 +123,8 @@ pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVVKer
         plane[0], plane[1], plane[2], vl);
 
     vfloat32m2_t px, py, pz;
-    if constexpr (XYZ::kY == XYZ::kX + sizeof(float) && XYZ::kZ == XYZ::kY + sizeof(float)) {
-      pcl::rvv_load::indexed_load3_seg_f32m2(
-          reinterpret_cast<const float*>(point_base + XYZ::kX), point_offsets, vl, px, py, pz);
-    }
-    else {
-      pcl::rvv_load::indexed_load3_fields_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
-          point_base, point_offsets, vl, px, py, pz);
-    }
+    pcl::rvv_load::indexed_load3_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
+        point_base, point_offsets, vl, px, py, pz);
     const auto euclidean = SampleConsensusModelPlane<PointT>::distRVV_f32m2(
         px, py, pz, plane[0], plane[1], plane[2], coefficients[3], vl);
     const auto curvature = pcl::rvv_load::indexed_load_field_f32m2<NormalT, pcl::fields::curvature>(
@@ -202,30 +188,16 @@ pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistanceRVVKe
         reinterpret_cast<const std::uint32_t*>(source_indices), vl);
     const auto point_offsets = pcl::rvv_load::byte_offsets_u32m2<PointT>(index, vl);
     vfloat32m2_t x, y, z;
-    if constexpr (XYZ::kY == XYZ::kX + sizeof(float) && XYZ::kZ == XYZ::kY + sizeof(float)) {
-      pcl::rvv_load::indexed_load3_seg_f32m2(
-          reinterpret_cast<const float*>(point_base + XYZ::kX), point_offsets, vl, x, y, z);
-    }
-    else {
-      pcl::rvv_load::indexed_load3_fields_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
-          point_base, point_offsets, vl, x, y, z);
-    }
+    pcl::rvv_load::indexed_load3_f32m2<PointT, XYZ::kX, XYZ::kY, XYZ::kZ>(
+        point_base, point_offsets, vl, x, y, z);
     const auto euclidean = SampleConsensusModelPlane<PointT>::distRVV_f32m2(
         x, y, z, coeff[0], coeff[1], coeff[2], offset, vl);
     const auto normal_offsets = pcl::rvv_load::byte_offsets_u32m2<PointNT>(index, vl);
     using NormalLayout = pcl::rvv::RVVNormalFloatFields<PointNT>;
     vfloat32m2_t nx, ny, nz;
-    if constexpr (NormalLayout::kNormalY == NormalLayout::kNormalX + sizeof(float) &&
-                  NormalLayout::kNormalZ == NormalLayout::kNormalY + sizeof(float)) {
-      pcl::rvv_load::indexed_load3_seg_f32m2(
-          reinterpret_cast<const float*>(normal_base + NormalLayout::kNormalX), normal_offsets, vl,
-          nx, ny, nz);
-    }
-    else {
-      pcl::rvv_load::indexed_load3_fields_f32m2<
-          PointNT, NormalLayout::kNormalX, NormalLayout::kNormalY, NormalLayout::kNormalZ>(
-          normal_base, normal_offsets, vl, nx, ny, nz);
-    }
+    pcl::rvv_load::indexed_load3_f32m2<
+        PointNT, NormalLayout::kNormalX, NormalLayout::kNormalY, NormalLayout::kNormalZ>(
+        normal_base, normal_offsets, vl, nx, ny, nz);
     const auto curvature = pcl::rvv_load::indexed_load_field_f32m2<PointNT, pcl::fields::curvature>(
         normal_base, normal_offsets, vl);
     // The acute angle approximation uses the supplied unit directions.

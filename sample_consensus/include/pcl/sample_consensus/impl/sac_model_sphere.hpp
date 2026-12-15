@@ -403,18 +403,9 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistanceRVV (
     vfloat32m2_t v_px;
     vfloat32m2_t v_py;
     vfloat32m2_t v_pz;
-    if constexpr (Layout::kY == Layout::kX + sizeof(float) &&
-                  Layout::kZ == Layout::kY + sizeof(float))
-    {
-      pcl::rvv_load::indexed_load3_seg_f32m2 (
-          reinterpret_cast<const float*> (points_base + Layout::kX), v_off, vl, v_px, v_py, v_pz);
-    }
-    else
-    {
-      pcl::rvv_load::indexed_load3_fields_f32m2<
-          PointT, Layout::kX, Layout::kY, Layout::kZ>(
-          points_base, v_off, vl, v_px, v_py, v_pz);
-    }
+    pcl::rvv_load::indexed_load3_f32m2<
+        PointT, Layout::kX, Layout::kY, Layout::kZ>(
+        points_base, v_off, vl, v_px, v_py, v_pz);
 
     // Broadcast Sphere Center
     const vfloat32m2_t v_xc = __riscv_vfmv_v_f_f32m2(xc, vl);
