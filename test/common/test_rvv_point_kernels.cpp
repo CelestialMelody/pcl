@@ -350,6 +350,34 @@ TEST(RVVPointLoadStore, IndexedThreeFieldLoadReadsEveryLane)
   }
 }
 
+TEST(RVVPointLoadStore, IndexedThreeFieldLoadSkipsGapsAndPreservesRepeatedIndices)
+{
+  struct Point {
+    float tag, x, gap, y, z;
+  };
+  const Point points[] = {{90, 1, 91, 2, 3}, {92, 4, 93, 5, 6}};
+  const std::uint32_t indices[] = {1, 0, 1};
+  const auto vl = __riscv_vsetvl_e32m2(3);
+  ASSERT_EQ(vl, 3u);
+  const auto offsets = pcl::rvv_load::byte_offsets_u32m2<Point>(
+      __riscv_vle32_v_u32m2(indices, vl), vl);
+
+  vfloat32m2_t vx, vy, vz;
+  pcl::rvv_load::indexed_load3_f32m2<
+      Point, offsetof(Point, x), offsetof(Point, y), offsetof(Point, z)>(
+      reinterpret_cast<const std::uint8_t*>(points), offsets, vl, vx, vy, vz);
+
+  const auto xs = readVector(vx, vl);
+  const auto ys = readVector(vy, vl);
+  const auto zs = readVector(vz, vl);
+  for (std::size_t lane = 0; lane < vl; ++lane) {
+    const auto& point = points[indices[lane]];
+    EXPECT_FLOAT_EQ(xs[lane], point.x);
+    EXPECT_FLOAT_EQ(ys[lane], point.y);
+    EXPECT_FLOAT_EQ(zs[lane], point.z);
+  }
+}
+
 TEST(RVVPointLoadStore, IndexedThreeFieldScatterStoreUsesPermutationAndTail)
 {
   constexpr std::size_t count = 37;

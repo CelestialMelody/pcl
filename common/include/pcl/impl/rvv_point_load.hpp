@@ -182,8 +182,17 @@ indexed_load3_f32m2(const std::uint8_t* base_u8,
                     kZOff % alignof(float) == 0,
                 "Field offsets must be aligned for float loads.");
 
-  indexed_load3_fields_f32m2<T, kXOff, kYOff, kZOff>(
-      base_u8, v_off_bytes, vl, vx, vy, vz);
+  constexpr bool kTightlyPacked =
+      (kYOff == kXOff + sizeof(float)) && (kZOff == kYOff + sizeof(float));
+
+  if constexpr (kTightlyPacked) {
+    const auto* seg_base = reinterpret_cast<const float*>(base_u8 + kXOff);
+    indexed_load3_seg_f32m2(seg_base, v_off_bytes, vl, vx, vy, vz);
+  }
+  else {
+    indexed_load3_fields_f32m2<T, kXOff, kYOff, kZOff>(
+        base_u8, v_off_bytes, vl, vx, vy, vz);
+  }
 }
 
 template <std::size_t kStrideBytes,

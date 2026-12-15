@@ -27,9 +27,9 @@ namespace pcl {
  * map to one fixed instruction strategy each (no `if constexpr` dispatch). Use these in
  * micro-benchmarks to compare e.g. `vlsseg3e32` vs 3×`vlse32`, or `vluxseg3ei32` vs
  * 3×`vluxei32`, fairly.
- * - **Dispatch** keeps the access-pattern-specific defaults: `strided_load3_f32m2`
- *   selects seg for consecutive fields, while `indexed_load3_f32m2` uses three
- *   field-wise gathers. Explicit `*_seg_*` and `*_fields_*` primitives remain available.
+ * - **Dispatch**: `strided_load3_f32m2` and `indexed_load3_f32m2` select a segment
+ *   load for three consecutive floats in the requested order. Otherwise they load
+ *   each field separately. Use the explicit primitives to force either strategy.
  * - **Point traits** (`RVVCoordScalar`, `kRVVXYZPointCompatible`) are thin aliases to
  *   `pcl/rvv_point_traits.h`; they gate
  *   `offsetof(PointT, x|y|z)` + float RVV paths; they align with the \c static_assert
@@ -121,7 +121,7 @@ contiguous_seg3_load_f32m2(const float* base_f32,
                            vfloat32m2_t& vy,
                            vfloat32m2_t& vz);
 
-/** \brief Default three-field indexed load using three field-wise gathers. */
+/** \brief Gather consecutive fields as a segment, or gather each field separately. */
 template <typename T, std::size_t kXOff, std::size_t kYOff, std::size_t kZOff>
 void
 indexed_load3_f32m2(const std::uint8_t* base_u8,
