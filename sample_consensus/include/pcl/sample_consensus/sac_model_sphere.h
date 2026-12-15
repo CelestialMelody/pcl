@@ -46,6 +46,9 @@
 #ifdef __AVX__
 #include <immintrin.h> // for __m256
 #endif // ifdef __AVX__
+#ifdef __RVV10__
+#include <riscv_vector.h>
+#endif
 
 #include <pcl/sample_consensus/sac_model.h>
 #include <pcl/sample_consensus/model_types.h>
@@ -278,6 +281,22 @@ namespace pcl
 
 #ifdef __SSE__
       inline __m128 sqr_dist4 (const std::size_t i, const __m128 a_vec, const __m128 b_vec, const __m128 c_vec) const;
+#endif
+#ifdef __RVV10__
+      template <typename Layout>
+      std::size_t
+      countWithinDistanceRVV (const Eigen::VectorXf &model_coefficients,
+                              const double threshold,
+                              std::size_t i = 0) const;
+
+      inline vfloat32m2_t
+      sqr_distRVV_f32m2 (const vfloat32m2_t &x_vec,
+                         const vfloat32m2_t &y_vec,
+                         const vfloat32m2_t &z_vec,
+                         const vfloat32m2_t &a_vec,
+                         const vfloat32m2_t &b_vec,
+                         const vfloat32m2_t &c_vec,
+                         std::size_t vl) const;
 #endif
    };
 }

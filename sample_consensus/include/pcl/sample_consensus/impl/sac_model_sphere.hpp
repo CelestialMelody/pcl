@@ -42,6 +42,9 @@
 #define PCL_SAMPLE_CONSENSUS_IMPL_SAC_MODEL_SPHERE_H_
 
 #include <pcl/sample_consensus/sac_model_sphere.h>
+#ifdef __RVV10__
+#include <pcl/rvv_point_load.h>
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 template <typename PointT> bool
@@ -152,6 +155,26 @@ template <typename PointT> inline __m128 pcl::SampleConsensusModelSphere<PointT>
 }
 #endif // ifdef __SSE__
 
+#ifdef __RVV10__
+template <typename PointT>
+inline vfloat32m2_t
+pcl::SampleConsensusModelSphere<PointT>::sqr_distRVV_f32m2 (
+    const vfloat32m2_t &x_vec, const vfloat32m2_t &y_vec, const vfloat32m2_t &z_vec,
+    const vfloat32m2_t &a_vec, const vfloat32m2_t &b_vec, const vfloat32m2_t &c_vec,
+    const std::size_t vl) const
+{
+  // Calculate differences: dx = x - xc, dy = y - yc, dz = z - zc
+  const vfloat32m2_t dx = __riscv_vfsub_vv_f32m2(x_vec, a_vec, vl);
+  const vfloat32m2_t dy = __riscv_vfsub_vv_f32m2(y_vec, b_vec, vl);
+  const vfloat32m2_t dz = __riscv_vfsub_vv_f32m2(z_vec, c_vec, vl);
+
+  // Match the grouping of Eigen's three-term squared norm: dx*dx + (dy*dy + dz*dz).
+  const vfloat32m2_t z_squared = __riscv_vfmul_vv_f32m2 (dz, dz, vl);
+  const vfloat32m2_t yz_squared = __riscv_vfmacc_vv_f32m2 (z_squared, dy, dy, vl);
+  return __riscv_vfmacc_vv_f32m2 (yz_squared, dx, dx, vl);
+}
+#endif // ifdef __RVV10__
+
 #undef AT
 
 //////////////////////////////////////////////////////////////////////////
@@ -226,6 +249,15 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistance (
   return countWithinDistanceAVX (model_coefficients, threshold);
 #elif defined (__SSE__) && defined (__SSE2__) && defined (__SSE4_1__)
   return countWithinDistanceSSE (model_coefficients, threshold);
+#elif defined (__RVV10__)
+  if constexpr (sizeof(pcl::index_t) == sizeof(std::uint32_t) &&
+                pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z>)
+  {
+    // Use the cloud size to bound the byte offsets of all valid indices.
+    if (input_->size () <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+      return countWithinDistanceRVV<pcl::rvv::RVVXYZFloatLayout<PointT>> (model_coefficients, threshold);
+  }
+  return countWithinDistanceStandard (model_coefficients, threshold);
 #else
   return countWithinDistanceStandard (model_coefficients, threshold);
 #endif
@@ -331,6 +363,85 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistanceAVX (
   return (nr_p);
 }
 #endif
+
+#if defined (__RVV10__)
+template <typename PointT>
+template <typename Layout> std::size_t
+pcl::SampleConsensusModelSphere<PointT>::countWithinDistanceRVV (
+    const Eigen::VectorXf &model_coefficients, const double threshold, std::size_t i) const
+{
+  std::size_t nr_p = 0;
+  const std::size_t total_n = indices_->size();
+
+  // Extract sphere parameters (center x, y, z and radius r)
+  const float xc = model_coefficients[0];
+  const float yc = model_coefficients[1];
+  const float zc = model_coefficients[2];
+  const float r  = model_coefficients[3];
+
+  // Compute both bounds in double before rounding to float, as in the scalar loop.
+  const float sqr_inner_radius = r <= threshold
+                                    ? 0.0f
+                                    : static_cast<float>((r - threshold) * (r - threshold));
+  const double outer_radius = r + threshold;
+  const float sqr_outer_radius = static_cast<float>(outer_radius * outer_radius);
+
+  // Base pointers for AoS data gathering
+  const uint8_t* const points_base = reinterpret_cast<const uint8_t*>(input_->points.data());
+  const pcl::index_t* const indices_ptr = indices_->data();
+
+  // Main Vector Loop (VLA)
+  for (; i < total_n; )
+  {
+    // Dynamically set vector length
+    const std::size_t vl = __riscv_vsetvl_e32m2(total_n - i);
+
+    // Load indices and compute byte offsets: offset = index * sizeof(PointT)
+    const vuint32m2_t v_idx = __riscv_vle32_v_u32m2(reinterpret_cast<const uint32_t*>(indices_ptr + i), vl);
+    const vuint32m2_t v_off = pcl::rvv_load::byte_offsets_u32m2<PointT>(v_idx, vl);
+
+    vfloat32m2_t v_px;
+    vfloat32m2_t v_py;
+    vfloat32m2_t v_pz;
+    if constexpr (Layout::kY == Layout::kX + sizeof(float) &&
+                  Layout::kZ == Layout::kY + sizeof(float))
+    {
+      pcl::rvv_load::indexed_load3_seg_f32m2 (
+          reinterpret_cast<const float*> (points_base + Layout::kX), v_off, vl, v_px, v_py, v_pz);
+    }
+    else
+    {
+      pcl::rvv_load::indexed_load3_fields_f32m2<
+          PointT, Layout::kX, Layout::kY, Layout::kZ>(
+          points_base, v_off, vl, v_px, v_py, v_pz);
+    }
+
+    // Broadcast Sphere Center
+    const vfloat32m2_t v_xc = __riscv_vfmv_v_f_f32m2(xc, vl);
+    const vfloat32m2_t v_yc = __riscv_vfmv_v_f_f32m2(yc, vl);
+    const vfloat32m2_t v_zc = __riscv_vfmv_v_f_f32m2(zc, vl);
+
+    // Compute Squared 3D Distances
+    const vfloat32m2_t v_sqr_dist = sqr_distRVV_f32m2(v_px, v_py, v_pz, v_xc, v_yc, v_zc, vl);
+
+    // Range Check via Masking
+    // inlier if: sqr_inner <= d^2 <= sqr_outer
+    const vbool16_t mask_inner = __riscv_vmfge_vf_f32m2_b16(v_sqr_dist, sqr_inner_radius, vl);
+    const vbool16_t mask_outer = __riscv_vmfle_vf_f32m2_b16(v_sqr_dist, sqr_outer_radius, vl);
+    const vbool16_t inliers_mask = __riscv_vmand_mm_b16(mask_inner, mask_outer, vl);
+
+    // Count the set bits in the mask (Population Count).
+    nr_p += __riscv_vcpop_m_b16(inliers_mask, vl);
+
+    // Advance the loop index by the number of processed elements (vl).
+    i += vl;
+  }
+
+  // RVV is Vector Length Agnostic, and there are no remaining points that need to be processed using countWithinDistanceStandard.
+
+  return nr_p;
+}
+#endif // ifdef __RVV10__
 
 //////////////////////////////////////////////////////////////////////////
 template <typename PointT> void

@@ -114,11 +114,26 @@ TEST(SampleConsensusModelSphere, RANSAC)
   EXPECT_NEAR(2, coeff_refined[2] / coeff_refined[3], 1e-2);
 }
 
+TEST(SampleConsensusModelSphere, CountWithinDistanceIndexedSubset)
+{
+  auto cloud = pcl::make_shared<PointCloud<PointXYZ>>();
+  cloud->resize(22);
+  for (std::size_t i = 0; i < cloud->size(); ++i)
+    (*cloud)[i] = PointXYZ(i % 2 == 0 ? 2.0f : 0.0f, 0.0f, 0.0f);
+
+  // Only even indices lie on the sphere. Count both visits to 18 and 20.
+  const pcl::Indices indices{18, 1, 3, 5, 7, 20, 9, 11, 13, 15, 18, 17, 19, 21, 1, 3, 20};
+  const SampleConsensusModelSphere<PointXYZ> model(cloud, indices);
+  const Eigen::Vector4f coefficients(0.0f, 0.0f, 0.0f, 2.0f);
+  EXPECT_EQ(4u, model.countWithinDistance(coefficients, 0.25));
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////////////
 template <typename PointT>
 class SampleConsensusModelSphereTest : private SampleConsensusModelSphere<PointT> {
 public:
   using SampleConsensusModelSphere<PointT>::SampleConsensusModelSphere;
+  using SampleConsensusModelSphere<PointT>::countWithinDistance;
   using SampleConsensusModelSphere<PointT>::countWithinDistanceStandard;
 #if defined(__SSE__) && defined(__SSE2__) && defined(__SSE4_1__)
   using SampleConsensusModelSphere<PointT>::countWithinDistanceSSE;
@@ -127,6 +142,27 @@ public:
   using SampleConsensusModelSphere<PointT>::countWithinDistanceAVX;
 #endif
 };
+
+#if defined(__RVV10__)
+TEST(SampleConsensusModelSphere, RVVCountMatchesStandardNearOuterBoundary)
+{
+  // Each small squared component is half the float spacing above one.
+  // Adding them separately to one used to change the inlier decision.
+  auto cloud = pcl::make_shared<PointCloud<PointXYZ>>();
+  cloud->push_back(PointXYZ(1.0f, 0x1p-12f, 0x1p-12f));
+  const SampleConsensusModelSphereTest<PointXYZ> model(cloud);
+  const auto check = [&](float radius, double threshold) {
+    const Eigen::Vector4f sphere(0.0f, 0.0f, 0.0f, radius);
+    EXPECT_EQ(model.countWithinDistanceStandard(sphere, threshold),
+              model.countWithinDistance(sphere, threshold))
+        << "radius=" << radius << ", threshold=" << threshold;
+  };
+  check(1.0f, 0.0);
+  check(0.75f, 0.25 - 0x1p-24);
+  check(0.75f, 0.25);
+  check(0.75f, 0.25 + 0x1p-24);
+}
+#endif
 
 TEST(SampleConsensusModelSphere,
      SIMD_countWithinDistance) // Test if all countWithinDistance implementations return
