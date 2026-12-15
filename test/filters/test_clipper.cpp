@@ -44,6 +44,7 @@
 #include <pcl/pcl_tests.h>
 #include <pcl/point_types.h>
 #include <pcl/filters/box_clipper3D.h>
+#include <pcl/filters/plane_clipper3D.h>
 #include <pcl/filters/crop_box.h>
 #include <pcl/filters/extract_indices.h>
 
@@ -53,6 +54,22 @@ using namespace pcl;
 using namespace Eigen;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+TEST (PlaneClipper3D, AppendsWholeCloudAndOrderedSubset)
+{
+  PointCloud<PointXYZ> cloud;
+  cloud.resize (65, PointXYZ (-1.0f, 0.0f, 0.0f));
+  cloud[1].x = 0.0f;
+  cloud[64].x = 1.0f;
+  const PlaneClipper3D<PointXYZ> clipper (Eigen::Vector4f (1, 0, 0, 0));
+
+  pcl::Indices clipped {7};
+  clipper.clipPointCloud3D (cloud, clipped);
+  EXPECT_EQ (clipped, (pcl::Indices {7, 1, 64}));
+
+  clipper.clipPointCloud3D (cloud, clipped, pcl::Indices {64, 2, 1, 64});
+  EXPECT_EQ (clipped, (pcl::Indices {7, 1, 64, 64, 1, 64}));
+}
+
 TEST (BoxClipper3D, Filters)
 {
   // PointCloud

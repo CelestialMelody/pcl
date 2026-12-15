@@ -37,6 +37,100 @@
 
 #include <pcl/filters/plane_clipper3D.h>
 
+#if defined(__RVV10__) && defined(__cpp_rtti)
+#include <pcl/rvv_point_load.h>
+#include <pcl/rvv_point_traits.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+#include <typeinfo>
+#include <riscv_vector.h>
+
+namespace pcl::detail
+{
+inline constexpr std::size_t kPlaneClipper3DMinPoints = 64;
+
+template<typename PointT> constexpr bool
+planeClipper3DHasAlignedXYZ ()
+{
+  if constexpr (pcl::rvv::kRVVXYZPointCompatible<PointT>)
+  {
+    // Float loads require an aligned base address, point stride and field offsets.
+    if constexpr (std::is_member_object_pointer_v<decltype (&PointT::x)> &&
+                  std::is_member_object_pointer_v<decltype (&PointT::y)> &&
+                  std::is_member_object_pointer_v<decltype (&PointT::z)>)
+    {
+      constexpr std::size_t alignment = alignof (float);
+      return alignof (PointT) >= alignment && sizeof (PointT) % alignment == 0 &&
+             offsetof (PointT, x) % alignment == 0 &&
+             offsetof (PointT, y) % alignment == 0 &&
+             offsetof (PointT, z) % alignment == 0;
+    }
+  }
+  return false;
+}
+
+template<typename PointT, typename IndexT> bool
+clipPointCloud3DRVV (const pcl::PointCloud<PointT>& cloud_in,
+                     std::vector<IndexT>& clipped,
+                     const Eigen::Vector4f& plane_params)
+{
+  const std::size_t n = cloud_in.size ();
+  if (n < pcl::detail::kPlaneClipper3DMinPoints ||
+      n > static_cast<std::size_t> (std::numeric_limits<int>::max ()))
+    return false;
+
+  const std::size_t old_size = clipped.size ();
+  clipped.resize (old_size + n);
+
+  const auto* base = reinterpret_cast<const std::uint8_t*> (cloud_in.data ());
+  auto* out = clipped.data () + old_size;
+  std::size_t kept = 0;
+  std::size_t i = 0;
+
+  const float a = plane_params[0];
+  const float b = plane_params[1];
+  const float c = plane_params[2];
+  const float neg_d = -plane_params[3];
+
+  while (i < n)
+  {
+    const std::size_t vl = __riscv_vsetvl_e32m2 (n - i);
+    const auto* chunk = base + i * sizeof (PointT);
+    vfloat32m2_t vx;
+    vfloat32m2_t vy;
+    vfloat32m2_t vz;
+    pcl::rvv_load::strided_load3_f32m2<sizeof (PointT),
+                                       offsetof (PointT, x),
+                                       offsetof (PointT, y),
+                                       offsetof (PointT, z)> (chunk, vl, vx, vy, vz);
+
+    // Start with b*y and fuse a*x and c*z in the target Release scalar order.
+    vfloat32m2_t distance = __riscv_vfmul_vf_f32m2 (vy, b, vl);
+    distance = __riscv_vfmacc_vf_f32m2 (distance, a, vx, vl);
+    distance = __riscv_vfmacc_vf_f32m2 (distance, c, vz, vl);
+    const vbool16_t keep = __riscv_vmfge_vf_f32m2_b16 (distance, neg_d, vl);
+
+    // Append the selected indices in input order across batches.
+    const vuint32m2_t local = __riscv_vid_v_u32m2 (vl);
+    const vuint32m2_t source = __riscv_vadd_vx_u32m2 (local, static_cast<std::uint32_t> (i), vl);
+    const vint32m2_t source_i32 = __riscv_vreinterpret_v_u32m2_i32m2 (source);
+    const vint32m2_t compact = __riscv_vcompress_vm_i32m2 (source_i32, keep, vl);
+    const std::size_t count = __riscv_vcpop_m_b16 (keep, vl);
+    __riscv_vse32_v_i32m2 (out + kept, compact, count);
+
+    kept += count;
+    i += vl;
+  }
+
+  clipped.resize (old_size + kept);
+  return true;
+}
+} // namespace pcl::detail
+#endif
+
 template<typename PointT>
 pcl::PlaneClipper3D<PointT>::PlaneClipper3D (const Eigen::Vector4f& plane_params)
 : plane_params_ (plane_params)
@@ -176,6 +270,15 @@ pcl::PlaneClipper3D<PointT>::clipPointCloud3D (const pcl::PointCloud<PointT>& cl
 {
   if (indices.empty ())
   {
+#if defined(__RVV10__) && defined(__cpp_rtti)
+    // The vector store writes signed 32-bit indices.
+    if constexpr (pcl::detail::planeClipper3DHasAlignedXYZ<PointT> () &&
+                  std::is_same_v<pcl::index_t, std::int32_t>)
+      // Use the scalar loop to honor overrides of clipPoint3D in derived classes.
+      if (typeid (*this) == typeid (pcl::PlaneClipper3D<PointT>) &&
+          pcl::detail::clipPointCloud3DRVV (cloud_in, clipped, plane_params_))
+        return;
+#endif
     clipped.reserve (cloud_in.size ());
 
 // #if 0
