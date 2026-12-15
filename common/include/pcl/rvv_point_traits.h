@@ -73,10 +73,10 @@ inline constexpr bool kRVVAlignedFloatFields = [] {
  * required by their access pattern.
  */
 template <typename PointT, bool HasXYZ = pcl::traits::has_xyz<PointT>::value>
-struct RVVXYZFloatLayout : std::false_type {};
+struct RVVXYZFloatFields : std::false_type {};
 
 template <typename PointT>
-struct RVVXYZFloatLayout<PointT, true>
+struct RVVXYZFloatFields<PointT, true>
 : std::bool_constant<RVVFloatFieldLayout<PointT, pcl::fields::x>::value &&
                      RVVFloatFieldLayout<PointT, pcl::fields::y>::value &&
                      RVVFloatFieldLayout<PointT, pcl::fields::z>::value> {
@@ -98,18 +98,18 @@ struct RVVXYZFloatLayout<PointT, true>
  * algorithm dispatch/fallback decisions.
  */
 template <typename PointT, bool HasXYZ = pcl::traits::has_xyz<PointT>::value>
-struct RVVXYZAoSFloatLayout : std::false_type {};
+struct RVVXYZFloatLayout : std::false_type {};
 
 template <typename PointT>
-struct RVVXYZAoSFloatLayout<PointT, true> {
+struct RVVXYZFloatLayout<PointT, true> {
   using Pod = typename pcl::traits::POD<PointT>::type;
 
-  static constexpr std::size_t kX = RVVXYZFloatLayout<PointT>::kX;
-  static constexpr std::size_t kY = RVVXYZFloatLayout<PointT>::kY;
-  static constexpr std::size_t kZ = RVVXYZFloatLayout<PointT>::kZ;
+  static constexpr std::size_t kX = RVVXYZFloatFields<PointT>::kX;
+  static constexpr std::size_t kY = RVVXYZFloatFields<PointT>::kY;
+  static constexpr std::size_t kZ = RVVXYZFloatFields<PointT>::kZ;
 
   static constexpr bool value =
-      RVVXYZFloatLayout<PointT>::value && std::is_standard_layout_v<Pod> &&
+      RVVXYZFloatFields<PointT>::value && std::is_standard_layout_v<Pod> &&
       sizeof(PointT) == sizeof(Pod) && sizeof(PointT) % alignof(float) == 0 &&
       kX % alignof(float) == 0 && kY % alignof(float) == 0 && kZ % alignof(float) == 0;
 };
@@ -122,10 +122,10 @@ struct RVVXYZAoSFloatLayout<PointT, true> {
  * same point type also has XYZ coordinates or curvature.
  */
 template <typename PointT, bool HasNormal = pcl::traits::has_normal<PointT>::value>
-struct RVVNormalFloatLayout : std::false_type {};
+struct RVVNormalFloatFields : std::false_type {};
 
 template <typename PointT>
-struct RVVNormalFloatLayout<PointT, true>
+struct RVVNormalFloatFields<PointT, true>
 : std::bool_constant<RVVFloatFieldLayout<PointT, pcl::fields::normal_x>::value &&
                      RVVFloatFieldLayout<PointT, pcl::fields::normal_y>::value &&
                      RVVFloatFieldLayout<PointT, pcl::fields::normal_z>::value> {
@@ -156,8 +156,8 @@ struct RVVXYZNormalFloatLayout : std::false_type {};
 
 template <typename PointT>
 struct RVVXYZNormalFloatLayout<PointT, true, true> {
-  using XYZLayout = RVVXYZAoSFloatLayout<PointT>;
-  using NormalLayout = RVVNormalFloatLayout<PointT>;
+  using XYZLayout = RVVXYZFloatLayout<PointT>;
+  using NormalLayout = RVVNormalFloatFields<PointT>;
   using Pod = typename XYZLayout::Pod;
 
   static constexpr std::size_t kX = XYZLayout::kX;
@@ -179,7 +179,7 @@ namespace detail {
  *
  * This checks direct C++ members named \c x, \c y, and \c z and requires those
  * member expression types to be \c float on a standard-layout \c PointT. It is
- * intentionally different from the public \c pcl::rvv::RVVXYZFloatLayout:
+ * intentionally different from the public \c pcl::rvv::RVVXYZFloatFields:
  * it does not require PCL field registration, and it does not expose PCL
  * traits offsets.
  */
@@ -210,9 +210,9 @@ struct XYZFloatMemberLayout<PointT,
 template <typename PointT>
 inline constexpr bool kRVVXYZPointCompatible = detail::XYZFloatMemberLayout<PointT>::value;
 
-/** \brief Variable-template form of \c RVVXYZAoSFloatLayout<PointT>::value. */
+/** \brief Variable-template form of \c RVVXYZFloatLayout<PointT>::value. */
 template <typename PointT>
-inline constexpr bool kRVVXYZAoSPointCompatible = RVVXYZAoSFloatLayout<PointT>::value;
+inline constexpr bool kRVVXYZLayoutCompatible = RVVXYZFloatLayout<PointT>::value;
 
 /** \brief Variable-template form of \c RVVXYZNormalFloatLayout<PointT>::value. */
 template <typename PointT>

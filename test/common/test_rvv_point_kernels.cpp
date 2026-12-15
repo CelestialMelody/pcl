@@ -23,22 +23,20 @@
 #include <riscv_vector.h>
 #endif
 
-// The layout gates only read PCL field-registration metadata, so they answer the
-// same question in a build without the vector extension. These assertions are the
-// portable half of this topic's behavior.
-static_assert(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::value,
+// Field registration and memory layout can be checked without the vector extension.
+static_assert(pcl::rvv::RVVXYZFloatFields<pcl::PointXYZ>::value,
               "PointXYZ registers single-float x/y/z");
 static_assert(pcl::rvv::kRVVXYZPointCompatible<pcl::PointXYZI>,
-              "PointXYZI also registers single-float x/y/z");
-static_assert(!pcl::rvv::RVVXYZFloatLayout<pcl::PointXY>::value,
+              "PointXYZI has standard layout and float x/y/z members");
+static_assert(!pcl::rvv::RVVXYZFloatFields<pcl::PointXY>::value,
               "PointXY has no z field");
-static_assert(pcl::rvv::RVVXYZAoSFloatLayout<pcl::PointXYZ>::value,
+static_assert(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::value,
               "PointXYZ is a standard-layout AoS point with aligned float fields");
 static_assert(pcl::rvv::kRVVXYZNormalPointCompatible<pcl::PointNormal>,
               "PointNormal registers single-float x/y/z and normal_x/y/z");
 static_assert(pcl::rvv::RVVXYZNormalFloatLayout<pcl::PointXYZINormal>::value,
               "PointXYZINormal has AoS single-float xyz and normal fields");
-static_assert(pcl::rvv::RVVNormalFloatLayout<pcl::Normal>::value,
+static_assert(pcl::rvv::RVVNormalFloatFields<pcl::Normal>::value,
               "Normal registers single-float normal fields");
 static_assert(
     pcl::rvv::RVVFloatFieldLayout<pcl::PointXYZI, pcl::fields::intensity>::value,
@@ -58,11 +56,11 @@ TEST(RVVPointTraits, ReportsFieldOffsetsOfTheQueriedPointType)
 {
   // The offsets describe PointT, so a caller that reads one point type and writes
   // another has to gate both of them separately.
-  EXPECT_EQ(pcl::rvv::RVVXYZAoSFloatLayout<pcl::PointXYZ>::kX,
+  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kX,
             offsetof(pcl::PointXYZ, x));
-  EXPECT_EQ(pcl::rvv::RVVXYZAoSFloatLayout<pcl::PointXYZ>::kY,
+  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kY,
             offsetof(pcl::PointXYZ, y));
-  EXPECT_EQ(pcl::rvv::RVVXYZAoSFloatLayout<pcl::PointXYZ>::kZ,
+  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kZ,
             offsetof(pcl::PointXYZ, z));
 }
 

@@ -59,7 +59,7 @@ inline std::optional<std::size_t>
 pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVV(
     const Eigen::VectorXf& coefficients, double threshold) const
 {
-  using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
+  using XYZ = pcl::rvv::RVVXYZFloatLayout<PointT>;
   // Indexed loads also require the point records themselves to be standard-layout
   // and float-aligned, in addition to the registered XYZ layout.
   if constexpr (std::is_same_v<std::make_unsigned_t<pcl::index_t>, std::uint32_t> &&
@@ -104,7 +104,7 @@ pcl::SampleConsensusModelNormalPlane<PointT, NormalT>::countWithinDistanceRVVKer
   const auto* normal_base = reinterpret_cast<const std::uint8_t*>(normals.points.data());
   const auto* index_base = reinterpret_cast<const std::uint32_t*>(indices.data());
 
-  using NormalLayout = pcl::rvv::RVVNormalFloatLayout<NormalT>;
+  using NormalLayout = pcl::rvv::RVVNormalFloatFields<NormalT>;
   std::size_t count = 0;
   for (std::size_t i = 0; i < indices.size();) {
     const std::size_t vl = __riscv_vsetvl_e32m2(indices.size() - i);
@@ -162,7 +162,7 @@ template <typename PointT, typename PointNT> bool
 pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistanceRVV (
       const Eigen::Vector4f &coeff, float offset, double threshold, Indices &inliers)
 {
-  using XYZ = pcl::rvv::RVVXYZAoSFloatLayout<PointT>;
+  using XYZ = pcl::rvv::RVVXYZFloatLayout<PointT>;
   if constexpr (std::is_same_v<std::make_unsigned_t<index_t>, std::uint32_t> &&
                 XYZ::value && std::is_standard_layout_v<PointT> &&
                 alignof(PointT) >= alignof(float) &&
@@ -213,7 +213,7 @@ pcl::SampleConsensusModelNormalPlane<PointT, PointNT>::selectWithinDistanceRVVKe
     const auto euclidean = SampleConsensusModelPlane<PointT>::distRVV_f32m2(
         x, y, z, coeff[0], coeff[1], coeff[2], offset, vl);
     const auto normal_offsets = pcl::rvv_load::byte_offsets_u32m2<PointNT>(index, vl);
-    using NormalLayout = pcl::rvv::RVVNormalFloatLayout<PointNT>;
+    using NormalLayout = pcl::rvv::RVVNormalFloatFields<PointNT>;
     vfloat32m2_t nx, ny, nz;
     if constexpr (NormalLayout::kNormalY == NormalLayout::kNormalX + sizeof(float) &&
                   NormalLayout::kNormalZ == NormalLayout::kNormalY + sizeof(float)) {

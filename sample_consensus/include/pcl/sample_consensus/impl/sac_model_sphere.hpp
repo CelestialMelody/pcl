@@ -255,7 +255,7 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistance (
   {
     // Use the cloud size to bound the byte offsets of all valid indices.
     if (input_->size () <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
-      return countWithinDistanceRVV<pcl::rvv::RVVXYZFloatLayout<PointT>> (model_coefficients, threshold);
+      return countWithinDistanceRVV<pcl::rvv::RVVXYZFloatFields<PointT>> (model_coefficients, threshold);
   }
   return countWithinDistanceStandard (model_coefficients, threshold);
 #else
