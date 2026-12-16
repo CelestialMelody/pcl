@@ -275,6 +275,67 @@ TEST (PCL, Matrix4Affine3Transform)
   EXPECT_NEAR (pt.z, ct[0].z, 1e-4);
 }
 
+TEST (TransformsCloud, CopyFieldsAndTransformInPlace)
+{
+  Eigen::Matrix4f matrix;
+  matrix <<  0, 1, 0,  0.25f,
+            -1, 0, 0, -1.5f,
+             0, 0, 1,  3.0f,
+             0, 0, 0,  1.0f;
+  PointCloud<PointXYZI> input (17, 1);
+  for (std::size_t i = 0; i < input.size (); ++i)
+  {
+    input[i] = PointXYZI (-2.0f, 3.0f, static_cast<float> (i), 100.0f + i);
+    input[i].data[3] = -4.0f;
+  }
+
+  for (const bool copy : {false, true})
+  {
+    for (const bool in_place : {false, true})
+    {
+      SCOPED_TRACE (copy);
+      SCOPED_TRACE (in_place);
+      auto output = input;
+      if (!in_place)
+        for (auto& point : output)
+          point = PointXYZI (-7.0f);
+      transformPointCloud (in_place ? output : input, output, matrix, copy);
+      ASSERT_EQ (output.size (), input.size ());
+      for (std::size_t i = 0; i < input.size (); ++i)
+      {
+        SCOPED_TRACE (i);
+        EXPECT_EQ (output[i].x, 3.25f);
+        EXPECT_EQ (output[i].y, 0.5f);
+        EXPECT_EQ (output[i].z, input[i].z + 3.0f);
+        EXPECT_EQ (output[i].data[3], 1.0f);
+        EXPECT_EQ (output[i].intensity, in_place || copy ? input[i].intensity : -7.0f);
+      }
+    }
+  }
+}
+
+#if defined(__riscv)
+TEST (TransformsCloud, TranslationAfterCancellation)
+{
+  // The two rotation terms are exact opposites. Adding the translation
+  // before cancellation can lose the low bits or overflow the partial sum.
+  const float c = std::sqrt (0.5f);
+  const auto check = [c] (float coordinate, float translation) {
+    Eigen::Matrix4f matrix;
+    matrix << c, -c, 0, translation,
+              c,  c, 0, 0,
+              0,  0, 1, 0,
+              0,  0, 0, 1;
+    PointCloud<PointXYZ> cloud (17, 1, PointXYZ (coordinate, coordinate, 0));
+    transformPointCloud (cloud, cloud, matrix);
+    for (const auto& point : cloud)
+      EXPECT_EQ (point.x, translation);
+  };
+  check (0x1p26f, 1.0f);
+  check (0x1p127f, 0x1.8p127f);
+}
+#endif
+
 TEST (PCL, OrganizedTransform)
 {
   const Eigen::Matrix4f transform=Eigen::Matrix4f::Identity();

@@ -54,6 +54,13 @@
 #include <cstddef>
 #include <vector>
 
+#if defined(__RVV10__)
+#include <type_traits>
+#include <riscv_vector.h>
+#include <pcl/rvv_point_load.h>
+#include <pcl/rvv_point_store.h>
+#endif
+
 
 namespace pcl
 {
@@ -214,6 +221,52 @@ struct Transformer<double>
 #endif // !defined(__AVX__)
 #endif // defined(__SSE2__)
 
+#if defined(__RVV10__)
+inline constexpr std::size_t kTransformRvvMinPoints = 16;
+
+template <typename PointT>
+inline void
+transformPointCloudXYZRVV (const pcl::PointCloud<PointT> &cloud_in,
+                           pcl::PointCloud<PointT> &cloud_out,
+                           const Eigen::Matrix4f &transform)
+{
+  const std::size_t n = cloud_out.size ();
+  const auto* src_base = cloud_in.data ();
+  auto* dst_base = cloud_out.data ();
+
+  std::size_t i = 0;
+  while (i < n)
+  {
+    const std::size_t vl = __riscv_vsetvl_e32m2 (n - i);
+    // Load all three coordinates before writing any of them in place.
+    vfloat32m2_t vx, vy, vz;
+    pcl::rvv_load::strided_load3_seg_f32m2<sizeof (PointT)> (
+        src_base[i].data, vl, vx, vy, vz);
+
+    // Add the translation last to avoid losing it or overflowing before cancellation.
+    vfloat32m2_t tx = __riscv_vfmul_vf_f32m2 (vy, transform (0, 1), vl);
+    tx = __riscv_vfmacc_vf_f32m2 (tx, transform (0, 0), vx, vl);
+    tx = __riscv_vfmacc_vf_f32m2 (tx, transform (0, 2), vz, vl);
+    tx = __riscv_vfadd_vf_f32m2 (tx, transform (0, 3), vl);
+
+    vfloat32m2_t ty = __riscv_vfmul_vf_f32m2 (vy, transform (1, 1), vl);
+    ty = __riscv_vfmacc_vf_f32m2 (ty, transform (1, 0), vx, vl);
+    ty = __riscv_vfmacc_vf_f32m2 (ty, transform (1, 2), vz, vl);
+    ty = __riscv_vfadd_vf_f32m2 (ty, transform (1, 3), vl);
+
+    vfloat32m2_t tz = __riscv_vfmul_vf_f32m2 (vy, transform (2, 1), vl);
+    tz = __riscv_vfmacc_vf_f32m2 (tz, transform (2, 0), vx, vl);
+    tz = __riscv_vfmacc_vf_f32m2 (tz, transform (2, 2), vz, vl);
+    tz = __riscv_vfadd_vf_f32m2 (tz, transform (2, 3), vl);
+
+    // Write the same four components as the scalar se3 transform.
+    pcl::rvv_store::strided_store4_seg_f32m2<sizeof (PointT)> (
+        dst_base[i].data, vl, tx, ty, tz, __riscv_vfmv_v_f_f32m2 (1.0f, vl));
+    i += vl;
+  }
+}
+#endif
+
 } // namespace detail
 
 
@@ -235,6 +288,21 @@ transformPointCloud (const pcl::PointCloud<PointT> &cloud_in,
     cloud_out.sensor_orientation_ = cloud_in.sensor_orientation_;
     cloud_out.sensor_origin_      = cloud_in.sensor_origin_;
   }
+
+#if defined(__RVV10__)
+  // The dense scalar loop transforms data[0..2], even when x, y and z are separate.
+  if constexpr (std::is_same_v<Scalar, float> && std::is_standard_layout_v<PointT> &&
+                std::is_same_v<decltype (PointT::data), float[4]> &&
+                std::is_member_object_pointer_v<decltype (&PointT::data)> &&
+                alignof (PointT) >= alignof (float))
+  {
+    if constexpr (offsetof (PointT, data) % alignof (float) == 0)
+    {
+      if (cloud_in.is_dense && cloud_out.size () >= detail::kTransformRvvMinPoints)
+        return detail::transformPointCloudXYZRVV (cloud_in, cloud_out, transform);
+    }
+  }
+#endif
 
   pcl::detail::Transformer<Scalar> tf (transform);
   if (cloud_in.is_dense)
