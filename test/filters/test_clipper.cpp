@@ -70,6 +70,63 @@ TEST (PlaneClipper3D, AppendsWholeCloudAndOrderedSubset)
   EXPECT_EQ (clipped, (pcl::Indices {7, 1, 64, 64, 1, 64}));
 }
 
+TEST (PlaneClipper3D, AppendsLongRepeatedSubset)
+{
+  PointCloud<PointXYZ> cloud;
+  cloud.resize (65, PointXYZ (-1.0f, 0.0f, 0.0f));
+  cloud[1].x = 0.0f;
+  cloud[64].x = 1.0f;
+  const PlaneClipper3D<PointXYZ> clipper (Eigen::Vector4f (1, 0, 0, 0));
+
+  pcl::Indices subset;
+  pcl::Indices selected;
+  for (std::size_t i = 0; i < 33; ++i)
+  {
+    subset.insert (subset.end (), {64, 2, 1, 64});
+    selected.insert (selected.end (), {64, 1, 64});
+  }
+  pcl::Indices clipped {7, 1, 64};
+  pcl::Indices expected = clipped;
+  expected.insert (expected.end (), selected.begin (), selected.end ());
+  clipper.clipPointCloud3D (cloud, clipped, subset);
+  EXPECT_EQ (clipped, expected);
+
+  // When input and output alias, append only selections from the original list.
+  clipped = subset;
+  expected = subset;
+  expected.insert (expected.end (), selected.begin (), selected.end ());
+  clipper.clipPointCloud3D (cloud, clipped, clipped);
+  EXPECT_EQ (clipped, expected);
+}
+
+TEST (PlaneClipper3D, HonorsDerivedPointPredicate)
+{
+  struct DerivedClipper : PlaneClipper3D<PointXYZ>
+  {
+    DerivedClipper () : PlaneClipper3D<PointXYZ> (Eigen::Vector4f (1, 0, 0, 0)) {}
+    bool clipPoint3D (const PointXYZ& point) const override { return point.y > 0; }
+  };
+  PointCloud<PointXYZ> cloud;
+  cloud.resize (65, PointXYZ (-1, -1, 0));
+  cloud[3].x = 1;
+  cloud[4].y = 1;
+  const DerivedClipper derived;
+  const Clipper3D<PointXYZ>& clipper = derived;
+  pcl::Indices clipped {7};
+  clipper.clipPointCloud3D (cloud, clipped);
+  EXPECT_EQ (clipped, (pcl::Indices {7, 4}));
+
+  pcl::Indices subset;
+  pcl::Indices expected = clipped;
+  for (std::size_t i = 0; i < 43; ++i)
+  {
+    subset.insert (subset.end (), {4, 3, 4});
+    expected.insert (expected.end (), {4, 4});
+  }
+  clipper.clipPointCloud3D (cloud, clipped, subset);
+  EXPECT_EQ (clipped, expected);
+}
+
 TEST (BoxClipper3D, Filters)
 {
   // PointCloud

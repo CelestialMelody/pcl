@@ -37,11 +37,12 @@
 
 #include <pcl/filters/plane_clipper3D.h>
 
+#include <cstddef>
+
 #if defined(__RVV10__) && defined(__cpp_rtti)
 #include <pcl/rvv_point_load.h>
 #include <pcl/rvv_point_traits.h>
 
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -51,6 +52,7 @@
 namespace pcl::detail
 {
 inline constexpr std::size_t kPlaneClipper3DMinPoints = 64;
+inline constexpr std::size_t kPlaneClipper3DMinSubsetPoints = 64;
 
 template<typename PointT> constexpr bool
 planeClipper3DHasAlignedXYZ ()
@@ -118,6 +120,69 @@ clipPointCloud3DRVV (const pcl::PointCloud<PointT>& cloud_in,
     const vuint32m2_t source = __riscv_vadd_vx_u32m2 (local, static_cast<std::uint32_t> (i), vl);
     const vint32m2_t source_i32 = __riscv_vreinterpret_v_u32m2_i32m2 (source);
     const vint32m2_t compact = __riscv_vcompress_vm_i32m2 (source_i32, keep, vl);
+    const std::size_t count = __riscv_vcpop_m_b16 (keep, vl);
+    __riscv_vse32_v_i32m2 (out + kept, compact, count);
+
+    kept += count;
+    i += vl;
+  }
+
+  clipped.resize (old_size + kept);
+  return true;
+}
+
+template<typename PointT, typename IndexT> bool
+clipPointCloud3DSubsetRVV (const pcl::PointCloud<PointT>& cloud_in,
+                           std::vector<IndexT>& clipped,
+                           const std::vector<IndexT>& indices,
+                           const Eigen::Vector4f& plane_params)
+{
+  // Keep aliased input and output in the ordinary implementation.
+  // Valid indices refer to existing points, as in the scalar loop, so bound
+  // every record byte offset before forming it in a u32 vector.
+  if (&clipped == &indices ||
+      cloud_in.size () > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+    return false;
+
+  const std::size_t n = indices.size ();
+  const std::size_t old_size = clipped.size ();
+  if (n > clipped.max_size () - old_size)
+    return false;
+  clipped.resize (old_size + n);
+
+  const auto* base = reinterpret_cast<const std::uint8_t*> (cloud_in.data ());
+  const auto* source_indices = indices.data ();
+  auto* out = clipped.data () + old_size;
+  std::size_t kept = 0;
+  std::size_t i = 0;
+
+  const float a = plane_params[0];
+  const float b = plane_params[1];
+  const float c = plane_params[2];
+  const float neg_d = -plane_params[3];
+
+  while (i < n)
+  {
+    const std::size_t vl = __riscv_vsetvl_e32m2 (n - i);
+    const vint32m2_t source = __riscv_vle32_v_i32m2 (source_indices + i, vl);
+    const vuint32m2_t offsets = pcl::rvv_load::byte_offsets_u32m2<PointT> (
+        __riscv_vreinterpret_v_i32m2_u32m2 (source), vl);
+    vfloat32m2_t vx;
+    vfloat32m2_t vy;
+    vfloat32m2_t vz;
+    pcl::rvv_load::indexed_load3_f32m2<PointT,
+                                       offsetof (PointT, x),
+                                       offsetof (PointT, y),
+                                       offsetof (PointT, z)> (base, offsets, vl, vx, vy, vz);
+
+    // Match the whole-cloud predicate and the target Release scalar order.
+    vfloat32m2_t distance = __riscv_vfmul_vf_f32m2 (vy, b, vl);
+    distance = __riscv_vfmacc_vf_f32m2 (distance, a, vx, vl);
+    distance = __riscv_vfmacc_vf_f32m2 (distance, c, vz, vl);
+    const vbool16_t keep = __riscv_vmfge_vf_f32m2_b16 (distance, neg_d, vl);
+
+    // Compress the original point indices, preserving order and duplicates.
+    const vint32m2_t compact = __riscv_vcompress_vm_i32m2 (source, keep, vl);
     const std::size_t count = __riscv_vcpop_m_b16 (keep, vl);
     __riscv_vse32_v_i32m2 (out + kept, compact, count);
 
@@ -264,21 +329,38 @@ pcl::PlaneClipper3D<PointT>::clipPlanarPolygon3D (std::vector<PointT, Eigen::ali
   polygon = clipped;
 }
 
-// /ToDo: write fast version using eigen map and single matrix vector multiplication, that uses advantages of eigens SSE operations.
 template<typename PointT> void
 pcl::PlaneClipper3D<PointT>::clipPointCloud3D (const pcl::PointCloud<PointT>& cloud_in, Indices& clipped, const Indices& indices) const
 {
+#if defined(__RVV10__) && defined(__cpp_rtti)
+  // The vector stores write signed 32-bit indices.
+  if constexpr (pcl::detail::planeClipper3DHasAlignedXYZ<PointT> () &&
+                std::is_same_v<pcl::index_t, std::int32_t>)
+  {
+    const bool whole_cloud = indices.empty ();
+    // Derived clippers may override the point predicate.
+    if ((whole_cloud || indices.size () >= pcl::detail::kPlaneClipper3DMinSubsetPoints) &&
+        typeid (*this) == typeid (pcl::PlaneClipper3D<PointT>))
+    {
+      if (whole_cloud)
+      {
+        if (pcl::detail::clipPointCloud3DRVV (cloud_in, clipped, plane_params_))
+          return;
+      }
+      else if (pcl::detail::clipPointCloud3DSubsetRVV (cloud_in, clipped, indices, plane_params_))
+        return;
+    }
+  }
+#endif
+  clipPointCloud3DStandard (cloud_in, clipped, indices);
+}
+
+// /ToDo: write fast version using eigen map and single matrix vector multiplication, that uses advantages of eigens SSE operations.
+template<typename PointT> void
+pcl::PlaneClipper3D<PointT>::clipPointCloud3DStandard (const pcl::PointCloud<PointT>& cloud_in, Indices& clipped, const Indices& indices) const
+{
   if (indices.empty ())
   {
-#if defined(__RVV10__) && defined(__cpp_rtti)
-    // The vector store writes signed 32-bit indices.
-    if constexpr (pcl::detail::planeClipper3DHasAlignedXYZ<PointT> () &&
-                  std::is_same_v<pcl::index_t, std::int32_t>)
-      // Use the scalar loop to honor overrides of clipPoint3D in derived classes.
-      if (typeid (*this) == typeid (pcl::PlaneClipper3D<PointT>) &&
-          pcl::detail::clipPointCloud3DRVV (cloud_in, clipped, plane_params_))
-        return;
-#endif
     clipped.reserve (cloud_in.size ());
 
 // #if 0
@@ -314,6 +396,16 @@ pcl::PlaneClipper3D<PointT>::clipPointCloud3D (const pcl::PointCloud<PointT>& cl
     for (unsigned pIdx = 0; pIdx < cloud_in.size (); ++pIdx)
       if (clipPoint3D (cloud_in[pIdx]))
         clipped.push_back (pIdx);
+  }
+  else if (&clipped == &indices)
+  {
+    // Appending can reallocate an aliased vector. Visit just its original entries.
+    for (std::size_t i = 0, n = indices.size (); i < n; ++i)
+    {
+      const auto index = indices[i];
+      if (clipPoint3D (cloud_in[index]))
+        clipped.push_back (index);
+    }
   }
   else
   {
