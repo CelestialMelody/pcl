@@ -36,6 +36,7 @@ if(BUILD_io)
 
   PCL_ADD_TEST(registration_api test_registration_api
                FILES test_registration_api.cpp test_registration_api_data.h
+                     test_point_to_plane_lls.cpp
                LINK_WITH pcl_gtest pcl_io pcl_registration pcl_features pcl_kdtree
                ARGUMENTS "${PCL_SOURCE_DIR}/test/bun0.pcd" "${PCL_SOURCE_DIR}/test/bun4.pcd")
 
