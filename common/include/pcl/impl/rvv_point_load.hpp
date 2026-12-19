@@ -14,22 +14,6 @@ namespace rvv_load {
 
 #ifdef __RVV10__
 
-template <typename T>
-using RVVCoordScalar = pcl::rvv::RVVFieldScalar<T>;
-
-template <typename PointT>
-inline constexpr bool kRVVXYZPointCompatible = pcl::rvv::kRVVXYZPointCompatible<PointT>;
-
-template <typename T>
-inline vuint32m2_t
-byte_offsets_u32m2(vuint32m2_t v_idx, const std::size_t vl)
-{
-  static_assert(
-      std::is_standard_layout_v<T>,
-      "T must be standard-layout when used with offsetof()-style byte offsets.");
-  return __riscv_vmul_vx_u32m2(v_idx, sizeof(T), vl);
-}
-
 template <typename T, std::size_t kFieldOffsetBytes>
 inline vfloat32m2_t
 gather_load_f32m2(const std::uint8_t* base_u8,
@@ -58,9 +42,9 @@ template <typename PointT, typename Field>
 inline vfloat32m2_t
 strided_load_field_f32m2(const std::uint8_t* base_u8, const std::size_t vl)
 {
-  static_assert(pcl::rvv::RVVFloatFieldLayout<PointT, Field>::value,
-                "Field must be registered as one float scalar.");
-  constexpr std::size_t kFieldOffsetBytes = pcl::traits::offset<PointT, Field>::value;
+  static_assert(pcl::rvv::Fields<PointT, Field>::alignedF32,
+                "Expected an aligned record with one registered float field.");
+  constexpr std::size_t kFieldOffsetBytes = pcl::rvv::Fields<PointT, Field>::offsets[0];
   static_assert(kFieldOffsetBytes % alignof(float) == 0,
                 "Field offset must be aligned for float loads.");
   return strided_load_f32m2<sizeof(PointT)>(
@@ -73,9 +57,9 @@ indexed_load_field_f32m2(const std::uint8_t* base_u8,
                          vuint32m2_t v_off_bytes,
                          const std::size_t vl)
 {
-  static_assert(pcl::rvv::RVVFloatFieldLayout<PointT, Field>::value,
-                "Field must be registered as one float scalar.");
-  constexpr std::size_t kFieldOffsetBytes = pcl::traits::offset<PointT, Field>::value;
+  static_assert(pcl::rvv::Fields<PointT, Field>::alignedF32,
+                "Expected an aligned record with one registered float field.");
+  constexpr std::size_t kFieldOffsetBytes = pcl::rvv::Fields<PointT, Field>::offsets[0];
   return gather_load_f32m2<PointT, kFieldOffsetBytes>(base_u8, v_off_bytes, vl);
 }
 
@@ -182,10 +166,8 @@ indexed_load3_f32m2(const std::uint8_t* base_u8,
                     kZOff % alignof(float) == 0,
                 "Field offsets must be aligned for float loads.");
 
-  constexpr bool kTightlyPacked =
-      (kYOff == kXOff + sizeof(float)) && (kZOff == kYOff + sizeof(float));
-
-  if constexpr (kTightlyPacked) {
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kXOff, kYOff, kZOff})) {
     const auto* seg_base = reinterpret_cast<const float*>(base_u8 + kXOff);
     indexed_load3_seg_f32m2(seg_base, v_off_bytes, vl, vx, vy, vz);
   }
@@ -214,7 +196,8 @@ strided_load3_f32m1(const std::uint8_t* base_u8,
 
   constexpr auto stride = static_cast<std::ptrdiff_t>(kStrideBytes);
   const auto* xptr = reinterpret_cast<const float*>(base_u8 + kXOff);
-  if constexpr (kYOff == kXOff + sizeof(float) && kZOff == kYOff + sizeof(float)) {
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kXOff, kYOff, kZOff})) {
     const auto fields = __riscv_vlsseg3e32_v_f32m1x3(xptr, stride, vl);
     vx = __riscv_vget_v_f32m1x3_f32m1(fields, 0);
     vy = __riscv_vget_v_f32m1x3_f32m1(fields, 1);
@@ -244,10 +227,8 @@ strided_load3_f32m2(const std::uint8_t* base_u8,
                     kZOff % alignof(float) == 0,
                 "Field offsets must be aligned for float loads.");
 
-  constexpr bool kTightlyPacked =
-      (kYOff == kXOff + sizeof(float)) && (kZOff == kYOff + sizeof(float));
-
-  if constexpr (kTightlyPacked) {
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kXOff, kYOff, kZOff})) {
     const float* seg_base = reinterpret_cast<const float*>(base_u8 + kXOff);
     strided_load3_seg_f32m2<kStrideBytes>(seg_base, vl, vx, vy, vz);
   }

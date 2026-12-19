@@ -54,26 +54,6 @@ namespace pcl::detail
 inline constexpr std::size_t kPlaneClipper3DMinPoints = 64;
 inline constexpr std::size_t kPlaneClipper3DMinSubsetPoints = 64;
 
-template<typename PointT> constexpr bool
-planeClipper3DHasAlignedXYZ ()
-{
-  if constexpr (pcl::rvv::kRVVXYZPointCompatible<PointT>)
-  {
-    // Float loads require an aligned base address, point stride and field offsets.
-    if constexpr (std::is_member_object_pointer_v<decltype (&PointT::x)> &&
-                  std::is_member_object_pointer_v<decltype (&PointT::y)> &&
-                  std::is_member_object_pointer_v<decltype (&PointT::z)>)
-    {
-      constexpr std::size_t alignment = alignof (float);
-      return alignof (PointT) >= alignment && sizeof (PointT) % alignment == 0 &&
-             offsetof (PointT, x) % alignment == 0 &&
-             offsetof (PointT, y) % alignment == 0 &&
-             offsetof (PointT, z) % alignment == 0;
-    }
-  }
-  return false;
-}
-
 template<typename PointT, typename IndexT> bool
 clipPointCloud3DRVV (const pcl::PointCloud<PointT>& cloud_in,
                      std::vector<IndexT>& clipped,
@@ -105,9 +85,9 @@ clipPointCloud3DRVV (const pcl::PointCloud<PointT>& cloud_in,
     vfloat32m2_t vy;
     vfloat32m2_t vz;
     pcl::rvv_load::strided_load3_f32m2<sizeof (PointT),
-                                       offsetof (PointT, x),
-                                       offsetof (PointT, y),
-                                       offsetof (PointT, z)> (chunk, vl, vx, vy, vz);
+                                       pcl::rvv::XYZMembers<PointT>::offsets[0],
+                                       pcl::rvv::XYZMembers<PointT>::offsets[1],
+                                       pcl::rvv::XYZMembers<PointT>::offsets[2]> (chunk, vl, vx, vy, vz);
 
     // Start with b*y and fuse a*x and c*z in the target Release scalar order.
     vfloat32m2_t distance = __riscv_vfmul_vf_f32m2 (vy, b, vl);
@@ -141,7 +121,7 @@ clipPointCloud3DSubsetRVV (const pcl::PointCloud<PointT>& cloud_in,
   // Valid indices refer to existing points, as in the scalar loop, so bound
   // every record byte offset before forming it in a u32 vector.
   if (&clipped == &indices ||
-      cloud_in.size () > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+      !pcl::rvv::offsetsFitU32<PointT>(cloud_in.size ()))
     return false;
 
   const std::size_t n = indices.size ();
@@ -165,15 +145,15 @@ clipPointCloud3DSubsetRVV (const pcl::PointCloud<PointT>& cloud_in,
   {
     const std::size_t vl = __riscv_vsetvl_e32m2 (n - i);
     const vint32m2_t source = __riscv_vle32_v_i32m2 (source_indices + i, vl);
-    const vuint32m2_t offsets = pcl::rvv_load::byte_offsets_u32m2<PointT> (
+    const vuint32m2_t offsets = pcl::rvv::byte_offsets_u32m2<PointT> (
         __riscv_vreinterpret_v_i32m2_u32m2 (source), vl);
     vfloat32m2_t vx;
     vfloat32m2_t vy;
     vfloat32m2_t vz;
     pcl::rvv_load::indexed_load3_f32m2<PointT,
-                                       offsetof (PointT, x),
-                                       offsetof (PointT, y),
-                                       offsetof (PointT, z)> (base, offsets, vl, vx, vy, vz);
+                                       pcl::rvv::XYZMembers<PointT>::offsets[0],
+                                       pcl::rvv::XYZMembers<PointT>::offsets[1],
+                                       pcl::rvv::XYZMembers<PointT>::offsets[2]> (base, offsets, vl, vx, vy, vz);
 
     // Match the whole-cloud predicate and the target Release scalar order.
     vfloat32m2_t distance = __riscv_vfmul_vf_f32m2 (vy, b, vl);
@@ -334,7 +314,7 @@ pcl::PlaneClipper3D<PointT>::clipPointCloud3D (const pcl::PointCloud<PointT>& cl
 {
 #if defined(__RVV10__) && defined(__cpp_rtti)
   // The vector stores write signed 32-bit indices.
-  if constexpr (pcl::detail::planeClipper3DHasAlignedXYZ<PointT> () &&
+  if constexpr (pcl::rvv::XYZMembers<PointT>::alignedF32 &&
                 std::is_same_v<pcl::index_t, std::int32_t>)
   {
     const bool whole_cloud = indices.empty ();

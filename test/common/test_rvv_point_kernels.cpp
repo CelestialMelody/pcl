@@ -24,43 +24,73 @@
 #endif
 
 // Field registration and memory layout can be checked without the vector extension.
-static_assert(pcl::rvv::RVVXYZFloatFields<pcl::PointXYZ>::value,
+static_assert(pcl::rvv::XYZFields<pcl::PointXYZ>::allF32,
               "PointXYZ registers single-float x/y/z");
-static_assert(pcl::rvv::kRVVXYZPointCompatible<pcl::PointXYZI>,
+static_assert(pcl::rvv::XYZMembers<pcl::PointXYZI>::alignedF32,
               "PointXYZI has standard layout and float x/y/z members");
-static_assert(!pcl::rvv::RVVXYZFloatFields<pcl::PointXY>::value,
+static_assert(!pcl::rvv::XYZFields<pcl::PointXY>::allF32,
               "PointXY has no z field");
-static_assert(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::value,
+static_assert(pcl::rvv::XYZFields<pcl::PointXYZ>::alignedF32,
               "PointXYZ is a standard-layout AoS point with aligned float fields");
-static_assert(pcl::rvv::kRVVXYZNormalPointCompatible<pcl::PointNormal>,
+static_assert(pcl::rvv::XYZFields<pcl::PointNormal>::alignedF32 &&
+              pcl::rvv::NormalFields<pcl::PointNormal>::alignedF32,
               "PointNormal registers single-float x/y/z and normal_x/y/z");
-static_assert(pcl::rvv::RVVXYZNormalFloatLayout<pcl::PointXYZINormal>::value,
+static_assert(pcl::rvv::XYZFields<pcl::PointXYZINormal>::alignedF32 &&
+              pcl::rvv::NormalFields<pcl::PointXYZINormal>::alignedF32,
               "PointXYZINormal has AoS single-float xyz and normal fields");
-static_assert(pcl::rvv::RVVNormalFloatFields<pcl::Normal>::value,
+static_assert(pcl::rvv::NormalFields<pcl::Normal>::allF32,
               "Normal registers single-float normal fields");
 static_assert(
-    pcl::rvv::RVVFloatFieldLayout<pcl::PointXYZI, pcl::fields::intensity>::value,
+    pcl::rvv::Fields<pcl::PointXYZI, pcl::fields::intensity>::allF32,
     "PointXYZI registers a single-float intensity field");
 static_assert(
-    pcl::rvv::RVVFloatFieldLayout<pcl::PointXYZINormal, pcl::fields::curvature>::value,
+    pcl::rvv::Fields<pcl::PointXYZINormal, pcl::fields::curvature>::allF32,
     "PointXYZINormal registers a single-float curvature field");
 static_assert(
-    !pcl::rvv::RVVFloatFieldLayout<pcl::PointXYZI, pcl::fields::normal_x>::value,
+    !pcl::rvv::Fields<pcl::PointXYZI, pcl::fields::normal_x>::allF32,
     "An unregistered field must not satisfy the field-tag gate");
-static_assert(!pcl::rvv::RVVFloatFieldLayout<pcl::PointXY, pcl::fields::z>::value,
+static_assert(!pcl::rvv::Fields<pcl::PointXY, pcl::fields::z>::allF32,
               "PointXY has no registered z field");
-static_assert(!pcl::rvv::RVVFloatFieldLayout<pcl::Normal, pcl::fields::x>::value,
+static_assert(!pcl::rvv::Fields<pcl::Normal, pcl::fields::x>::allF32,
               "Normal has no registered x field");
+
+namespace {
+struct UnregisteredXYZ {
+  float x, gap, y, z;
+};
+static_assert(pcl::rvv::XYZMembers<UnregisteredXYZ>::alignedF32);
+static_assert(!pcl::rvv::XYZMembers<UnregisteredXYZ>::consecutiveF32);
+static_assert(pcl::rvv::XYZMembers<UnregisteredXYZ>::offsets[1] == 2 * sizeof(float));
+static_assert(!pcl::rvv::XYZFields<pcl::PointXY>::alignedF32);
+static_assert(!pcl::rvv::XYZFields<pcl::PointXY>::consecutiveF32);
+static_assert(pcl::rvv::NormalFields<pcl::Normal>::consecutiveF32);
+static_assert(!pcl::rvv::Fields<pcl::PointXYZ,
+                                pcl::fields::z,
+                                pcl::fields::y,
+                                pcl::fields::x>::consecutiveF32);
+
+#ifdef __RVV10__
+// The destination must be writable even when the segment branch is selected.
+template <typename Pointer, typename... Args>
+constexpr bool
+hasWritableBase(void (*)(Pointer, Args...))
+{
+  return std::is_same_v<Pointer, std::uint8_t*>;
+}
+static_assert(hasWritableBase(&pcl::rvv_store::strided_store3_f32m2<16, 0, 4, 8>));
+static_assert(hasWritableBase(&pcl::rvv_store::strided_store4_f32m2<16, 0, 4, 8, 12>));
+#endif
+} // namespace
 
 TEST(RVVPointTraits, ReportsFieldOffsetsOfTheQueriedPointType)
 {
   // The offsets describe PointT, so a caller that reads one point type and writes
   // another has to gate both of them separately.
-  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kX,
+  EXPECT_EQ(pcl::rvv::XYZFields<pcl::PointXYZ>::offsets[0],
             offsetof(pcl::PointXYZ, x));
-  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kY,
+  EXPECT_EQ(pcl::rvv::XYZFields<pcl::PointXYZ>::offsets[1],
             offsetof(pcl::PointXYZ, y));
-  EXPECT_EQ(pcl::rvv::RVVXYZFloatLayout<pcl::PointXYZ>::kZ,
+  EXPECT_EQ(pcl::rvv::XYZFields<pcl::PointXYZ>::offsets[2],
             offsetof(pcl::PointXYZ, z));
 }
 
@@ -68,10 +98,12 @@ TEST(RVVPointTraits, BoundsTheIndexedOffsetRepresentation)
 {
   // Byte offsets are carried in 32-bit vectors, so this bound is what tells a
   // caller whether every legal index of a cloud is still representable.
-  EXPECT_EQ(pcl::rvv::rvvMaxU32ByteOffsetElements<pcl::PointXYZ>(),
-            std::numeric_limits<std::uint32_t>::max() / sizeof(pcl::PointXYZ));
-  EXPECT_LT(pcl::rvv::rvvMaxU32ByteOffsetElements<pcl::PointNormal>(),
-            pcl::rvv::rvvMaxU32ByteOffsetElements<pcl::PointXYZ>());
+  constexpr std::size_t limit =
+      std::numeric_limits<std::uint32_t>::max() / sizeof(pcl::PointXYZ);
+  EXPECT_TRUE(pcl::rvv::offsetsFitU32<pcl::PointXYZ>(0));
+  EXPECT_TRUE(pcl::rvv::offsetsFitU32<pcl::PointXYZ>(limit));
+  EXPECT_FALSE(pcl::rvv::offsetsFitU32<pcl::PointXYZ>(limit + 1));
+  EXPECT_FALSE(pcl::rvv::offsetsFitU32<pcl::PointNormal>(limit));
 }
 
 #if defined(__RVV10__)
@@ -132,7 +164,7 @@ instantiate_field_tag_api(std::uint8_t* base_u8,
                           const vuint32m2_t v_indices,
                           const std::size_t vl)
 {
-  const vuint32m2_t offsets = pcl::rvv_load::byte_offsets_u32m2<PointT>(v_indices, vl);
+  const vuint32m2_t offsets = pcl::rvv::byte_offsets_u32m2<PointT>(v_indices, vl);
   const vfloat32m2_t strided =
       pcl::rvv_load::strided_load_field_f32m2<PointT, Field>(base_u8, vl);
   const vfloat32m2_t indexed =
@@ -199,7 +231,7 @@ instantiate_all_load_apis(const std::uint8_t* base_u8,
   constexpr std::size_t kZ = offsetof(pcl::PointXYZI, z);
   const vuint32m2_t indices = __riscv_vle32_v_u32m2(index_data, vl);
   const vuint32m2_t offsets =
-      pcl::rvv_load::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
+      pcl::rvv::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
   vfloat32m2_t vx, vy, vz;
 
   (void)pcl::rvv_load::gather_load_f32m2<pcl::PointXYZI, kX>(base_u8, offsets, vl);
@@ -235,7 +267,7 @@ instantiate_all_store_apis(std::uint8_t* base_u8,
   constexpr std::size_t kI = offsetof(pcl::PointXYZI, intensity);
   const vuint32m2_t indices = __riscv_vle32_v_u32m2(index_data, vl);
   const vuint32m2_t offsets =
-      pcl::rvv_store::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
+      pcl::rvv::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
   const vfloat32m2_t v0 = __riscv_vfmv_v_f_f32m2(1.0f, vl);
   const vfloat32m2_t v1 = __riscv_vfmv_v_f_f32m2(2.0f, vl);
   const vfloat32m2_t v2 = __riscv_vfmv_v_f_f32m2(3.0f, vl);
@@ -331,7 +363,7 @@ TEST(RVVPointLoadStore, IndexedThreeFieldLoadReadsEveryLane)
     const vuint32m2_t indices =
         __riscv_vadd_vx_u32m2(local_reversed, static_cast<std::uint32_t>(i), vl);
     const vuint32m2_t offsets =
-        pcl::rvv_load::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
+        pcl::rvv::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
 
     vfloat32m2_t vx, vy, vz;
     pcl::rvv_load::indexed_load3_f32m2<pcl::PointXYZI, kX, kY, kZ>(
@@ -359,7 +391,7 @@ TEST(RVVPointLoadStore, IndexedThreeFieldLoadSkipsGapsAndPreservesRepeatedIndice
   const std::uint32_t indices[] = {1, 0, 1};
   const auto vl = __riscv_vsetvl_e32m2(3);
   ASSERT_EQ(vl, 3u);
-  const auto offsets = pcl::rvv_load::byte_offsets_u32m2<Point>(
+  const auto offsets = pcl::rvv::byte_offsets_u32m2<Point>(
       __riscv_vle32_v_u32m2(indices, vl), vl);
 
   vfloat32m2_t vx, vy, vz;
@@ -394,7 +426,7 @@ TEST(RVVPointLoadStore, IndexedThreeFieldScatterStoreUsesPermutationAndTail)
     const vuint32m2_t indices =
         __riscv_vadd_vx_u32m2(local_reversed, static_cast<std::uint32_t>(i), vl);
     const vuint32m2_t offsets =
-        pcl::rvv_store::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
+        pcl::rvv::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
 
     pcl::rvv_store::scatter_store3_f32m2<kX, kY, kZ>(
         base,
@@ -431,7 +463,7 @@ TEST(RVVPointLoadStore, IndexedNormalFieldsUsePermutationAndTail)
     const vuint32m2_t indices =
         __riscv_vadd_vx_u32m2(local_reversed, static_cast<std::uint32_t>(i), vl);
     const vuint32m2_t offsets =
-        pcl::rvv_load::byte_offsets_u32m2<pcl::PointXYZINormal>(indices, vl);
+        pcl::rvv::byte_offsets_u32m2<pcl::PointXYZINormal>(indices, vl);
 
     vfloat32m2_t normal_x, normal_y, normal_z;
     pcl::rvv_load::indexed_load3_f32m2<pcl::PointXYZINormal, kNX, kNY, kNZ>(
@@ -563,7 +595,7 @@ TEST(RVVPointLoadStore, NamedFieldIndexedLoadAndScatterStoreUsePointOffsets)
     const vuint32m2_t indices =
         __riscv_vadd_vx_u32m2(local_reversed, static_cast<std::uint32_t>(i), vl);
     const vuint32m2_t offsets =
-        pcl::rvv_load::byte_offsets_u32m2<pcl::PointXYZINormal>(indices, vl);
+        pcl::rvv::byte_offsets_u32m2<pcl::PointXYZINormal>(indices, vl);
 
     const vfloat32m2_t loaded =
         pcl::rvv_load::indexed_load_field_f32m2<pcl::PointXYZINormal,
@@ -635,7 +667,7 @@ TEST(RVVPointLoadStore, IndexedFourFieldScatterStoreUsesPermutationAndTail)
     const vuint32m2_t indices =
         __riscv_vadd_vx_u32m2(local_reversed, static_cast<std::uint32_t>(i), vl);
     const vuint32m2_t offsets =
-        pcl::rvv_store::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
+        pcl::rvv::byte_offsets_u32m2<pcl::PointXYZI>(indices, vl);
     pcl::rvv_store::scatter_store4_f32m2<kX, kY, kZ, kI>(
         base,
         offsets,

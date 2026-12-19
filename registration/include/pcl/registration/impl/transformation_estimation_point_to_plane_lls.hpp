@@ -329,29 +329,29 @@ loadPointToPlaneLLSFullReductionVectors(const std::uint8_t* source_base,
                                         vfloat32m1_t& nz,
                                         vbool32_t& keep)
 {
+  using Normals = pcl::rvv::NormalFields<PointTarget>;
   vfloat32m1_t sx, sy, sz;
   pcl::rvv_load::strided_load3_f32m1<sizeof(PointSource),
-                                     SrcLayout::kX,
-                                     SrcLayout::kY,
-                                     SrcLayout::kZ>(
+                                     SrcLayout::offsets[0],
+                                     SrcLayout::offsets[1],
+                                     SrcLayout::offsets[2]>(
       source_base + i * sizeof(PointSource), vl, sx, sy, sz);
 
   vfloat32m1_t dx, dy, dz;
   pcl::rvv_load::strided_load3_f32m1<sizeof(PointTarget),
-                                     TgtLayout::kX,
-                                     TgtLayout::kY,
-                                     TgtLayout::kZ>(
+                                     TgtLayout::offsets[0],
+                                     TgtLayout::offsets[1],
+                                     TgtLayout::offsets[2]>(
       target_base + i * sizeof(PointTarget), vl, dx, dy, dz);
 
+  const auto* target = target_base + i * sizeof(PointTarget);
   nx = __riscv_vlse32_v_f32m1(
-      reinterpret_cast<const float*>(target_base + i * sizeof(PointTarget) + TgtLayout::kNX),
+      reinterpret_cast<const float*>(target + Normals::offsets[0]),
       sizeof(PointTarget), vl);
   ny = __riscv_vlse32_v_f32m1(
-      reinterpret_cast<const float*>(target_base + i * sizeof(PointTarget) + TgtLayout::kNY),
+      reinterpret_cast<const float*>(target + Normals::offsets[1]),
       sizeof(PointTarget), vl);
-  nz = __riscv_vlse32_v_f32m1(reinterpret_cast<const float*>(target_base +
-                                                             i * sizeof(PointTarget) +
-                                                             TgtLayout::kNZ),
+  nz = __riscv_vlse32_v_f32m1(reinterpret_cast<const float*>(target + Normals::offsets[2]),
                               sizeof(PointTarget),
                               vl);
 
@@ -546,21 +546,19 @@ buildPointToPlaneLLSFullCloudBlockRVVFusedFormula(
     const pcl::PointCloud<PointTarget>& cloud_tgt,
     PointToPlaneLLSNormalEquation& eq)
 {
-  using SrcLayout = pcl::rvv::RVVXYZFloatLayout<PointSource>;
-  using TgtLayout = pcl::rvv::RVVXYZNormalFloatLayout<PointTarget>;
+  using SrcLayout = pcl::rvv::XYZFields<PointSource>;
+  using TgtLayout = pcl::rvv::XYZFields<PointTarget>;
 
   const std::size_t nr_points = cloud_src.size();
   // Instantiate the vector loop only when both layouts provide usable field offsets.
-  if constexpr (!SrcLayout::value || !TgtLayout::value) {
+  if constexpr (!SrcLayout::podAlignedF32 || !TgtLayout::podAlignedF32 ||
+                !pcl::rvv::NormalFields<PointTarget>::podAlignedF32) {
     return false;
   }
   else {
-    // Check the point count, vector length and 32-bit byte offset limits for both
-    // clouds.
+    // Both clouds use size_t batch addresses and strided loads.
     if (cloud_tgt.size() != nr_points || nr_points < 64 ||
-        __riscv_vsetvlmax_e32m1() > PointToPlaneLLSRowBlock::max_rows ||
-        cloud_src.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointSource>() ||
-        cloud_tgt.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointTarget>()) {
+        __riscv_vsetvlmax_e32m1() > PointToPlaneLLSRowBlock::max_rows) {
       return false;
     }
 
@@ -682,43 +680,44 @@ loadPointToPlaneLLSIndexedReductionVectors(const std::uint8_t* source_base,
                                            vfloat32m1_t& nz,
                                            vbool32_t& keep)
 {
-  using SrcLayout = pcl::rvv::RVVXYZFloatLayout<PointSource>;
-  using TgtLayout = pcl::rvv::RVVXYZNormalFloatLayout<PointTarget>;
+  using SrcLayout = pcl::rvv::XYZFields<PointSource>;
+  using TgtLayout = pcl::rvv::XYZFields<PointTarget>;
+  using Normals = pcl::rvv::NormalFields<PointTarget>;
   vuint32m2_t src_indices, tgt_indices;
   loadPointToPlaneLLSPairIndices<IndexedTarget>(
       pairs, indices_tgt, i, vl, src_indices, tgt_indices);
   vfloat32m1_t sx, sy, sz, dx, dy, dz;
   const auto src_offsets =
-      pcl::rvv_load::byte_offsets_u32m2<PointSource>(src_indices, vl);
+      pcl::rvv::byte_offsets_u32m2<PointSource>(src_indices, vl);
   loadPointToPlaneLLSIndexedFields<PointSource,
-                                   SrcLayout::kX,
-                                   SrcLayout::kY,
-                                   SrcLayout::kZ>(
+                                   SrcLayout::offsets[0],
+                                   SrcLayout::offsets[1],
+                                   SrcLayout::offsets[2]>(
       source_base, src_offsets, vl, sx, sy, sz);
   if constexpr (IndexedTarget) {
     const auto tgt_offsets =
-        pcl::rvv_load::byte_offsets_u32m2<PointTarget>(tgt_indices, vl);
+        pcl::rvv::byte_offsets_u32m2<PointTarget>(tgt_indices, vl);
     loadPointToPlaneLLSIndexedFields<PointTarget,
-                                     TgtLayout::kX,
-                                     TgtLayout::kY,
-                                     TgtLayout::kZ>(
+                                     TgtLayout::offsets[0],
+                                     TgtLayout::offsets[1],
+                                     TgtLayout::offsets[2]>(
         target_base, tgt_offsets, vl, dx, dy, dz);
     loadPointToPlaneLLSIndexedFields<PointTarget,
-                                     TgtLayout::kNX,
-                                     TgtLayout::kNY,
-                                     TgtLayout::kNZ>(
+                                     Normals::offsets[0],
+                                     Normals::offsets[1],
+                                     Normals::offsets[2]>(
         target_base, tgt_offsets, vl, nx, ny, nz);
   }
   else {
     const auto* base = target_base + i * sizeof(PointTarget);
     pcl::rvv_load::strided_load3_f32m1<sizeof(PointTarget),
-                                       TgtLayout::kX,
-                                       TgtLayout::kY,
-                                       TgtLayout::kZ>(base, vl, dx, dy, dz);
+                                       TgtLayout::offsets[0],
+                                       TgtLayout::offsets[1],
+                                       TgtLayout::offsets[2]>(base, vl, dx, dy, dz);
     pcl::rvv_load::strided_load3_f32m1<sizeof(PointTarget),
-                                       TgtLayout::kNX,
-                                       TgtLayout::kNY,
-                                       TgtLayout::kNZ>(base, vl, nx, ny, nz);
+                                       Normals::offsets[0],
+                                       Normals::offsets[1],
+                                       Normals::offsets[2]>(base, vl, nx, ny, nz);
   }
   computePointToPlaneLLSReductionVectors(
       sx, sy, sz, dx, dy, dz, vl, a, b, c, d, nx, ny, nz, keep);
@@ -726,7 +725,7 @@ loadPointToPlaneLLSIndexedReductionVectors(const std::uint8_t* source_base,
 
 inline constexpr std::size_t kPointToPlaneLLSMinIndexedPairs = 64;
 
-template <typename PointSource, typename PointTarget>
+template <typename PointSource, typename PointTarget, bool IndexedTarget>
 inline bool
 pointToPlaneLLSIndexedRangeSupported(std::size_t source_count,
                                      std::size_t target_count,
@@ -735,8 +734,8 @@ pointToPlaneLLSIndexedRangeSupported(std::size_t source_count,
 {
   return pair_count >= kPointToPlaneLLSMinIndexedPairs &&
          vlmax <= PointToPlaneLLSRowBlock::max_rows &&
-         source_count <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointSource>() &&
-         target_count <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointTarget>();
+         pcl::rvv::offsetsFitU32<PointSource>(source_count) &&
+         (!IndexedTarget || pcl::rvv::offsetsFitU32<PointTarget>(target_count));
 }
 
 template <bool IndexedTarget,
@@ -750,16 +749,10 @@ buildPointToPlaneLLSIndexedBlockRVV(const pcl::PointCloud<PointSource>& cloud_sr
                                     const pcl::Indices* indices_tgt,
                                     PointToPlaneLLSNormalEquation& eq)
 {
-  using SrcLayout = pcl::rvv::RVVXYZFloatLayout<PointSource>;
-  using TgtLayout = pcl::rvv::RVVXYZNormalFloatLayout<PointTarget>;
-  // The common indexed helpers require the actual point type to be standard-layout.
-  // The registered layout traits also accept some wrappers around a standard-layout
-  // POD.
-  if constexpr (!SrcLayout::value || !TgtLayout::value ||
-                !std::is_standard_layout_v<PointSource> ||
-                !std::is_standard_layout_v<PointTarget> ||
-                alignof(PointSource) < alignof(float) ||
-                alignof(PointTarget) < alignof(float) ||
+  using SrcLayout = pcl::rvv::XYZFields<PointSource>;
+  using TgtLayout = pcl::rvv::XYZFields<PointTarget>;
+  if constexpr (!SrcLayout::alignedF32 || !TgtLayout::alignedF32 ||
+                !pcl::rvv::NormalFields<PointTarget>::alignedF32 ||
                 sizeof(pcl::index_t) != sizeof(std::uint32_t) ||
                 !std::is_standard_layout_v<pcl::Correspondence>) {
     return false;
@@ -777,7 +770,7 @@ buildPointToPlaneLLSIndexedBlockRVV(const pcl::PointCloud<PointSource>& cloud_sr
     const std::size_t vlmax = __riscv_vsetvlmax_e32m1();
     // Like the iterator, assume the supplied indices refer to existing points.
     // Bound offsets using the original cloud sizes, not the pair-list length.
-    if (!pointToPlaneLLSIndexedRangeSupported<PointSource, PointTarget>(
+    if (!pointToPlaneLLSIndexedRangeSupported<PointSource, PointTarget, IndexedTarget>(
             cloud_src.size(), cloud_tgt.size(), nr_points, vlmax))
       return false;
 

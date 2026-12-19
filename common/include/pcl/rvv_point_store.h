@@ -34,9 +34,7 @@ namespace pcl {
  * `contiguous_seg{3,4}_store_f32m2`.
  *
  * Intrinsic symmetry with loads: `vlse32`↔`vsse32`, `vlsseg*`↔`vssseg*`,
- * `vlseg*`↔`vsseg*`, `vlux*` / `vluxseg*` ↔ `vsux*` / `vsuxseg*`. Point traits (\c
- * RVVCoordScalar, \c kRVVXYZPointCompatible) are thin aliases to
- * \c pcl/rvv_point_traits.h with the same semantics as in \c rvv_point_load.
+ * `vlseg*`↔`vsseg*`, `vlux*` / `vluxseg*` ↔ `vsux*` / `vsuxseg*`.
  *
  * A single-field indexed store is named `scatter_store_f32m2`, the counterpart of
  * `gather_load_f32m2`.
@@ -46,10 +44,6 @@ namespace pcl {
 namespace rvv_store {
 
 #ifdef __RVV10__
-
-template <typename T>
-vuint32m2_t
-byte_offsets_u32m2(vuint32m2_t v_idx, std::size_t vl);
 
 template <std::size_t kStrideBytes>
 void
@@ -92,7 +86,7 @@ template <std::size_t kStrideBytes,
           std::size_t kYOff,
           std::size_t kZOff>
 void
-strided_store3_f32m2(const std::uint8_t* base_u8,
+strided_store3_f32m2(std::uint8_t* base_u8,
                      std::size_t vl,
                      vfloat32m2_t vx,
                      vfloat32m2_t vy,
@@ -127,7 +121,7 @@ template <std::size_t kStrideBytes,
           std::size_t kF2Off,
           std::size_t kF3Off>
 void
-strided_store4_f32m2(const std::uint8_t* base_u8,
+strided_store4_f32m2(std::uint8_t* base_u8,
                      std::size_t vl,
                      vfloat32m2_t v0,
                      vfloat32m2_t v1,

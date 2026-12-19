@@ -14,22 +14,6 @@ namespace rvv_store {
 
 #ifdef __RVV10__
 
-template <typename T>
-using RVVCoordScalar = pcl::rvv::RVVFieldScalar<T>;
-
-template <typename PointT>
-inline constexpr bool kRVVXYZPointCompatible = pcl::rvv::kRVVXYZPointCompatible<PointT>;
-
-template <typename T>
-inline vuint32m2_t
-byte_offsets_u32m2(vuint32m2_t v_idx, const std::size_t vl)
-{
-  static_assert(
-      std::is_standard_layout_v<T>,
-      "T must be standard-layout when used with offsetof()-style byte offsets.");
-  return __riscv_vmul_vx_u32m2(v_idx, sizeof(T), vl);
-}
-
 template <std::size_t kStrideBytes>
 inline void
 strided_store_f32m2(float* field_ptr, const vfloat32m2_t v, const std::size_t vl)
@@ -58,9 +42,9 @@ strided_store_field_f32m2(std::uint8_t* base_u8,
                           const vfloat32m2_t v,
                           const std::size_t vl)
 {
-  static_assert(pcl::rvv::RVVFloatFieldLayout<PointT, Field>::value,
-                "Field must be registered as one float scalar.");
-  constexpr std::size_t kFieldOffsetBytes = pcl::traits::offset<PointT, Field>::value;
+  static_assert(pcl::rvv::Fields<PointT, Field>::alignedF32,
+                "Expected an aligned record with one registered float field.");
+  constexpr std::size_t kFieldOffsetBytes = pcl::rvv::Fields<PointT, Field>::offsets[0];
   static_assert(kFieldOffsetBytes % alignof(float) == 0,
                 "Field offset must be aligned for float stores.");
   strided_store_f32m2<sizeof(PointT)>(
@@ -110,7 +94,7 @@ template <std::size_t kStrideBytes,
           std::size_t kYOff,
           std::size_t kZOff>
 inline void
-strided_store3_f32m2(const std::uint8_t* base_u8,
+strided_store3_f32m2(std::uint8_t* base_u8,
                      const std::size_t vl,
                      const vfloat32m2_t vx,
                      const vfloat32m2_t vy,
@@ -120,17 +104,14 @@ strided_store3_f32m2(const std::uint8_t* base_u8,
                     kZOff % alignof(float) == 0,
                 "Field offsets must be aligned for float stores.");
 
-  constexpr bool kTightlyPacked =
-      (kYOff == kXOff + sizeof(float)) && (kZOff == kYOff + sizeof(float));
-
-  std::uint8_t* mutable_base = const_cast<std::uint8_t*>(base_u8);
-  if constexpr (kTightlyPacked) {
-    float* seg_base = reinterpret_cast<float*>(mutable_base + kXOff);
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kXOff, kYOff, kZOff})) {
+    float* seg_base = reinterpret_cast<float*>(base_u8 + kXOff);
     strided_store3_seg_f32m2<kStrideBytes>(seg_base, vl, vx, vy, vz);
   }
   else {
     strided_store3_fields_f32m2<kStrideBytes, kXOff, kYOff, kZOff>(
-        mutable_base, vl, vx, vy, vz);
+        base_u8, vl, vx, vy, vz);
   }
 }
 
@@ -184,7 +165,7 @@ template <std::size_t kStrideBytes,
           std::size_t kF2Off,
           std::size_t kF3Off>
 inline void
-strided_store4_f32m2(const std::uint8_t* base_u8,
+strided_store4_f32m2(std::uint8_t* base_u8,
                      const std::size_t vl,
                      const vfloat32m2_t v0,
                      const vfloat32m2_t v1,
@@ -195,18 +176,14 @@ strided_store4_f32m2(const std::uint8_t* base_u8,
                     kF2Off % alignof(float) == 0 && kF3Off % alignof(float) == 0,
                 "Field offsets must be aligned for float stores.");
 
-  constexpr bool kTightlyPacked = (kF1Off == kF0Off + sizeof(float)) &&
-                                  (kF2Off == kF1Off + sizeof(float)) &&
-                                  (kF3Off == kF2Off + sizeof(float));
-
-  std::uint8_t* mutable_base = const_cast<std::uint8_t*>(base_u8);
-  if constexpr (kTightlyPacked) {
-    float* seg_base = reinterpret_cast<float*>(mutable_base + kF0Off);
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kF0Off, kF1Off, kF2Off, kF3Off})) {
+    float* seg_base = reinterpret_cast<float*>(base_u8 + kF0Off);
     strided_store4_seg_f32m2<kStrideBytes>(seg_base, vl, v0, v1, v2, v3);
   }
   else {
     strided_store4_fields_f32m2<kStrideBytes, kF0Off, kF1Off, kF2Off, kF3Off>(
-        mutable_base, vl, v0, v1, v2, v3);
+        base_u8, vl, v0, v1, v2, v3);
   }
 }
 
@@ -289,9 +266,9 @@ scatter_store_field_f32m2(std::uint8_t* base_u8,
                           const vfloat32m2_t v,
                           const std::size_t vl)
 {
-  static_assert(pcl::rvv::RVVFloatFieldLayout<PointT, Field>::value,
-                "Field must be registered as one float scalar.");
-  constexpr std::size_t kFieldOffsetBytes = pcl::traits::offset<PointT, Field>::value;
+  static_assert(pcl::rvv::Fields<PointT, Field>::alignedF32,
+                "Expected an aligned record with one registered float field.");
+  constexpr std::size_t kFieldOffsetBytes = pcl::rvv::Fields<PointT, Field>::offsets[0];
   scatter_store_f32m2<kFieldOffsetBytes>(base_u8, v_off_bytes, v, vl);
 }
 
@@ -339,10 +316,8 @@ scatter_store3_f32m2(std::uint8_t* base_u8,
                     kZOff % alignof(float) == 0,
                 "Field offsets must be aligned for float stores.");
 
-  constexpr bool kTightlyPacked =
-      (kYOff == kXOff + sizeof(float)) && (kZOff == kYOff + sizeof(float));
-
-  if constexpr (kTightlyPacked) {
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kXOff, kYOff, kZOff})) {
     float* seg_base = reinterpret_cast<float*>(base_u8 + kXOff);
     scatter_store3_seg_f32m2(seg_base, v_off_bytes, vl, vx, vy, vz);
   }
@@ -407,11 +382,8 @@ scatter_store4_f32m2(std::uint8_t* base_u8,
                     kF2Off % alignof(float) == 0 && kF3Off % alignof(float) == 0,
                 "Field offsets must be aligned for float stores.");
 
-  constexpr bool kTightlyPacked = (kF1Off == kF0Off + sizeof(float)) &&
-                                  (kF2Off == kF1Off + sizeof(float)) &&
-                                  (kF3Off == kF2Off + sizeof(float));
-
-  if constexpr (kTightlyPacked) {
+  if constexpr (pcl::rvv::detail::consecutive(
+                    std::array{kF0Off, kF1Off, kF2Off, kF3Off})) {
     float* seg_base = reinterpret_cast<float*>(base_u8 + kF0Off);
     scatter_store4_seg_f32m2(seg_base, v_off_bytes, vl, v0, v1, v2, v3);
   }

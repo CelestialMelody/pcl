@@ -11,233 +11,129 @@
 
 #include <pcl/field_traits.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
-#include <utility>
 
-namespace pcl {
-namespace rvv {
+#ifdef __RVV10__
+#include <riscv_vector.h>
+#endif
 
-/** \brief Strip cv/ref qualifiers from a field expression type.
- *
- * Member-field gates use expressions such as \c decltype(std::declval<PointT>().x).
- * This helper normalizes those expression types before comparing them with
- * \c float. It intentionally does not inspect PCL field registration metadata.
- */
-template <typename T>
-using RVVFieldScalar = std::remove_cv_t<std::remove_reference_t<T>>;
-
-/** \brief True when a PCL-registered field is exactly one \c float scalar.
- *
- * This is a field-semantics gate: it uses \c pcl::traits::has_field and
- * \c pcl::traits::datatype, so it covers registered PCL point fields rather
- * than direct C++ member expressions. It does not check POD layout, byte
- * offsets, alignment, or algorithm-specific dispatch conditions.
- */
-template <typename PointT,
-          typename Field,
-          bool HasField = pcl::traits::has_field<PointT, Field>::value>
-struct RVVFloatFieldLayout : std::false_type {};
-
-template <typename PointT, typename Field>
-struct RVVFloatFieldLayout<PointT, Field, true>
-: std::bool_constant<
-      std::is_same_v<typename pcl::traits::datatype<PointT, Field>::decomposed::type,
-                     float> &&
-      pcl::traits::datatype<PointT, Field>::decomposed::value == 1> {};
-
-/** \brief Registered scalar float fields with aligned offsets in a standard-layout point record. */
-template <typename PointT, typename... Fields>
-inline constexpr bool kRVVAlignedFloatFields = [] {
-  // Query byte offsets after confirming that all requested fields are registered floats.
-  if constexpr ((RVVFloatFieldLayout<PointT, Fields>::value && ...)) {
-    return std::is_standard_layout_v<PointT> && alignof(PointT) >= alignof(float) &&
-           sizeof(PointT) % alignof(float) == 0 &&
-           ((pcl::traits::offset<PointT, Fields>::value % alignof(float) == 0) && ...);
-  }
-  return false;
-}();
-
-/** \brief PCL traits gate for point types with registered single-float x/y/z.
- *
- * Use this when an RVV algorithm needs the semantic guarantee that the current
- * \c PointT has registered \c x, \c y, and \c z fields, each represented as a
- * single \c float. The exposed offsets are the offsets for the current
- * \c PointT; source and target point types must therefore be gated separately.
- *
- * This gate deliberately does not require \c PointT or its POD type to be
- * standard-layout. Callers that directly reinterpret AoS byte offsets must
- * rely on the load/store helper static_asserts or add the stronger local gate
- * required by their access pattern.
- */
-template <typename PointT, bool HasXYZ = pcl::traits::has_xyz<PointT>::value>
-struct RVVXYZFloatFields : std::false_type {};
-
-template <typename PointT>
-struct RVVXYZFloatFields<PointT, true>
-: std::bool_constant<RVVFloatFieldLayout<PointT, pcl::fields::x>::value &&
-                     RVVFloatFieldLayout<PointT, pcl::fields::y>::value &&
-                     RVVFloatFieldLayout<PointT, pcl::fields::z>::value> {
-  static constexpr std::size_t kX = pcl::traits::offset<PointT, pcl::fields::x>::value;
-  static constexpr std::size_t kY = pcl::traits::offset<PointT, pcl::fields::y>::value;
-  static constexpr std::size_t kZ = pcl::traits::offset<PointT, pcl::fields::z>::value;
-};
-
-/** \brief Strong AoS layout gate for registered single-float xyz fields.
- *
- * This is for algorithms that directly read \c x/y/z from an AoS point cloud
- * using byte offsets. Besides the field-semantics checks, it verifies the POD
- * standard-layout assumption, that \c PointT and its POD representation have
- * the same size, and that the stride and field offsets are aligned for
- * \c float access.
- *
- * It is still only a point layout gate: size thresholds, index/correspondence
- * overload policy, Scalar type policy, and output-order guarantees remain
- * algorithm dispatch/fallback decisions.
- */
-template <typename PointT, bool HasXYZ = pcl::traits::has_xyz<PointT>::value>
-struct RVVXYZFloatLayout : std::false_type {};
-
-template <typename PointT>
-struct RVVXYZFloatLayout<PointT, true> {
-  using Pod = typename pcl::traits::POD<PointT>::type;
-
-  static constexpr std::size_t kX = RVVXYZFloatFields<PointT>::kX;
-  static constexpr std::size_t kY = RVVXYZFloatFields<PointT>::kY;
-  static constexpr std::size_t kZ = RVVXYZFloatFields<PointT>::kZ;
-
-  static constexpr bool value =
-      RVVXYZFloatFields<PointT>::value && std::is_standard_layout_v<Pod> &&
-      sizeof(PointT) == sizeof(Pod) && sizeof(PointT) % alignof(float) == 0 &&
-      kX % alignof(float) == 0 && kY % alignof(float) == 0 && kZ % alignof(float) == 0;
-};
-
-/** \brief PCL traits gate for point types with registered single-float normal fields.
- *
- * This is a field-semantics gate for normal clouds. It verifies registered
- * \c normal_x, \c normal_y, and \c normal_z fields, each represented as one
- * \c float, and exposes their PCL traits offsets. It does not imply that the
- * same point type also has XYZ coordinates or curvature.
- */
-template <typename PointT, bool HasNormal = pcl::traits::has_normal<PointT>::value>
-struct RVVNormalFloatFields : std::false_type {};
-
-template <typename PointT>
-struct RVVNormalFloatFields<PointT, true>
-: std::bool_constant<RVVFloatFieldLayout<PointT, pcl::fields::normal_x>::value &&
-                     RVVFloatFieldLayout<PointT, pcl::fields::normal_y>::value &&
-                     RVVFloatFieldLayout<PointT, pcl::fields::normal_z>::value> {
-  static constexpr std::size_t kNormalX =
-      pcl::traits::offset<PointT, pcl::fields::normal_x>::value;
-  static constexpr std::size_t kNormalY =
-      pcl::traits::offset<PointT, pcl::fields::normal_y>::value;
-  static constexpr std::size_t kNormalZ =
-      pcl::traits::offset<PointT, pcl::fields::normal_z>::value;
-};
-
-/** \brief Strong AoS layout gate for registered single-float xyz + normal fields.
- *
- * This is for algorithms that directly read \c x/y/z and
- * \c normal_x/normal_y/normal_z from an AoS point cloud using byte offsets.
- * Besides the field-semantics checks, it verifies the POD standard-layout
- * assumption, that \c PointT and its POD representation have the same size,
- * and that the stride and field offsets are aligned for \c float access.
- *
- * It is still only a point layout gate: size thresholds, VLEN scratch-buffer
- * limits, index/correspondence overload policy, Scalar type policy, and
- * output-order guarantees remain algorithm dispatch/fallback decisions.
- */
-template <typename PointT,
-          bool HasXYZ = pcl::traits::has_xyz<PointT>::value,
-          bool HasNormal = pcl::traits::has_normal<PointT>::value>
-struct RVVXYZNormalFloatLayout : std::false_type {};
-
-template <typename PointT>
-struct RVVXYZNormalFloatLayout<PointT, true, true> {
-  using XYZLayout = RVVXYZFloatLayout<PointT>;
-  using NormalLayout = RVVNormalFloatFields<PointT>;
-  using Pod = typename XYZLayout::Pod;
-
-  static constexpr std::size_t kX = XYZLayout::kX;
-  static constexpr std::size_t kY = XYZLayout::kY;
-  static constexpr std::size_t kZ = XYZLayout::kZ;
-  static constexpr std::size_t kNX = NormalLayout::kNormalX;
-  static constexpr std::size_t kNY = NormalLayout::kNormalY;
-  static constexpr std::size_t kNZ = NormalLayout::kNormalZ;
-
-  static constexpr bool value =
-      XYZLayout::value && NormalLayout::value &&
-      kNX % alignof(float) == 0 && kNY % alignof(float) == 0 &&
-      kNZ % alignof(float) == 0;
-};
-
+namespace pcl::rvv {
 namespace detail {
 
-/** \brief Legacy member-expression gate used by common load/store call sites.
- *
- * This checks direct C++ members named \c x, \c y, and \c z and requires those
- * member expression types to be \c float on a standard-layout \c PointT. It is
- * intentionally different from the public \c pcl::rvv::RVVXYZFloatFields:
- * it does not require PCL field registration, and it does not expose PCL
- * traits offsets.
- */
-template <typename PointT, typename = void>
-struct XYZFloatMemberLayout : std::false_type {};
+template <std::size_t N>
+constexpr bool
+consecutive(const std::array<std::size_t, N>& offsets)
+{
+  for (std::size_t i = 1; i < N; ++i)
+    if (offsets[i] < offsets[i - 1] || offsets[i] - offsets[i - 1] != sizeof(float))
+      return false;
+  return true;
+}
 
-template <typename PointT>
-struct XYZFloatMemberLayout<PointT,
-                            std::void_t<decltype(std::declval<PointT>().x),
-                                        decltype(std::declval<PointT>().y),
-                                        decltype(std::declval<PointT>().z)>>
-: std::bool_constant<
-      std::is_standard_layout_v<PointT> &&
-      std::is_same_v<RVVFieldScalar<decltype(std::declval<PointT>().x)>, float> &&
-      std::is_same_v<RVVFieldScalar<decltype(std::declval<PointT>().y)>, float> &&
-      std::is_same_v<RVVFieldScalar<decltype(std::declval<PointT>().z)>, float>> {};
+// No offsets are exposed when a field is missing.
+struct MissingFields {
+  static constexpr bool allF32 = false;
+  static constexpr bool alignedF32 = false;
+  static constexpr bool consecutiveF32 = false;
+};
+
+template <typename PointT, bool FloatFields, std::size_t... Offsets>
+struct Layout {
+  static constexpr std::array<std::size_t, sizeof...(Offsets)> offsets{Offsets...};
+  static constexpr bool allF32 = FloatFields;
+  static constexpr bool alignedF32 =
+      allF32 && alignof(PointT) >= alignof(float) && sizeof(PointT) % alignof(float) == 0 &&
+      ((Offsets % alignof(float) == 0) && ...);
+  static constexpr bool consecutiveF32 = allF32 && consecutive(offsets);
+};
+
+template <typename PointT, typename Tag>
+using Components = typename traits::datatype<PointT, Tag>::decomposed;
+
+template <typename PointT, typename... Tags>
+using RegisteredLayout =
+    Layout<PointT,
+           ((std::is_same_v<typename Components<PointT, Tags>::type, float> &&
+             Components<PointT, Tags>::value == 1) && ...),
+           traits::offset<PointT, Tags>::value...>;
+
+template <typename PointT, bool Present, typename... Tags>
+struct Registered : MissingFields {
+  static constexpr bool podAlignedF32 = false;
+};
+
+template <typename PointT, typename... Tags>
+struct Registered<PointT, true, Tags...>
+: RegisteredLayout<PointT, Tags...> {
+  using Pod = typename traits::POD<PointT>::type;
+  // Strided access can use the registered POD representation of a wrapper.
+  static constexpr bool podAlignedF32 =
+      RegisteredLayout<PointT, Tags...>::alignedF32 && std::is_standard_layout_v<Pod> &&
+      sizeof(PointT) == sizeof(Pod);
+  static constexpr bool alignedF32 = podAlignedF32 && std::is_standard_layout_v<PointT>;
+};
 
 } // namespace detail
 
-/** \brief Compatibility predicate for legacy member x/y/z RVV load/store gates.
+/** \brief Registered fields in tag order, with byte offsets relative to each record.
  *
- * Prefer this when migrating existing local gates that are exactly:
- * standard-layout \c PointT plus direct member \c x/y/z of type \c float.
- * Do not use it for Z-only gates, exact-type specializations such as
- * \c PointXYZ-only paths, or algorithms that need PCL-registered field
- * semantics.
+ * allF32 checks field types only. alignedF32 also checks the record, POD, stride
+ * and offsets. consecutiveF32 checks spacing independently of alignment.
+ * Use only with registered point types. A missing tag disables all three checks.
+ */
+template <typename PointT, typename... Tags>
+struct Fields
+: detail::Registered<PointT, (traits::has_field<PointT, Tags>::value && ...), Tags...> {
+  static_assert(sizeof...(Tags) != 0, "At least one field is required.");
+};
+
+template <typename PointT>
+using XYZFields = Fields<PointT, fields::x, fields::y, fields::z>;
+
+template <typename PointT>
+using NormalFields = Fields<PointT, fields::normal_x, fields::normal_y, fields::normal_z>;
+
+/** \brief Direct x/y/z members. Never query the field registry on this path. */
+template <typename PointT, typename = void>
+struct XYZMembers : detail::MissingFields {};
+
+template <typename PointT>
+struct XYZMembers<PointT,
+                  std::enable_if_t<std::is_standard_layout_v<PointT> &&
+                                   std::is_member_object_pointer_v<decltype(&PointT::x)> &&
+                                   std::is_member_object_pointer_v<decltype(&PointT::y)> &&
+                                   std::is_member_object_pointer_v<decltype(&PointT::z)>>>
+: detail::Layout<PointT,
+                 std::is_same_v<std::remove_cv_t<decltype(PointT::x)>, float> &&
+                     std::is_same_v<std::remove_cv_t<decltype(PointT::y)>, float> &&
+                     std::is_same_v<std::remove_cv_t<decltype(PointT::z)>, float>,
+                 offsetof(PointT, x),
+                 offsetof(PointT, y),
+                 offsetof(PointT, z)> {};
+
+/** \brief Conservative byte range for valid indices into the original cloud.
+ * The caller guarantees index validity. Do not pass the length of the index list.
  */
 template <typename PointT>
-inline constexpr bool kRVVXYZPointCompatible = detail::XYZFloatMemberLayout<PointT>::value;
-
-/** \brief Variable-template form of \c RVVXYZFloatLayout<PointT>::value. */
-template <typename PointT>
-inline constexpr bool kRVVXYZLayoutCompatible = RVVXYZFloatLayout<PointT>::value;
-
-/** \brief Variable-template form of \c RVVXYZNormalFloatLayout<PointT>::value. */
-template <typename PointT>
-inline constexpr bool kRVVXYZNormalPointCompatible =
-    RVVXYZNormalFloatLayout<PointT>::value;
-
-/** \brief Maximum point count representable by 32-bit byte offsets.
- *
- * RVV indexed gather/scatter helpers in this topic use byte offsets stored in
- * \c uint32_t vectors. If all indices are already known to be valid for a
- * cloud, proving
- * \code
- * cloud.size() <= rvvMaxU32ByteOffsetElements<PointT>()
- * \endcode
- * is enough to show that every legal \c index * sizeof(PointT) byte offset is
- * representable. This helper does not validate raw index contents; callers
- * with untrusted indices must check those separately or fall back to scalar.
- */
-template <typename PointT>
-constexpr std::size_t
-rvvMaxU32ByteOffsetElements()
+constexpr bool
+offsetsFitU32(std::size_t cloud_size)
 {
-  return static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max() /
-                                  sizeof(PointT));
+  return cloud_size <= std::numeric_limits<std::uint32_t>::max() / sizeof(PointT);
 }
 
-} // namespace rvv
-} // namespace pcl
+#ifdef __RVV10__
+/** \brief Convert valid point indices to record offsets after offsetsFitU32 succeeds. */
+template <typename PointT>
+inline vuint32m2_t
+byte_offsets_u32m2(vuint32m2_t ids, std::size_t vl)
+{
+  static_assert(std::is_standard_layout_v<PointT>, "Expected standard-layout records.");
+  return __riscv_vmul_vx_u32m2(ids, sizeof(PointT), vl);
+}
+#endif
+
+} // namespace pcl::rvv

@@ -30,10 +30,6 @@ namespace pcl {
  * - **Dispatch**: `strided_load3_f32m1`, `strided_load3_f32m2` and
  *   `indexed_load3_f32m2` select a segment load for three consecutive floats in the
  *   requested order. Otherwise they load each field separately.
- * - **Point traits** (`RVVCoordScalar`, `kRVVXYZPointCompatible`) are thin aliases to
- *   `pcl/rvv_point_traits.h`; they gate
- *   `offsetof(PointT, x|y|z)` + float RVV paths; they align with the \c static_assert
- * checks on stride/alignment.
  * - **3× indexed gather** (no segment instruction) is **`indexed_load3_fields_f32m2`**.
  * - **`gather_load_f32m2`** implements single-field `vluxei32` (indexed gather).
  *
@@ -46,10 +42,6 @@ namespace pcl {
 namespace rvv_load {
 
 #ifdef __RVV10__
-
-template <typename T>
-vuint32m2_t
-byte_offsets_u32m2(vuint32m2_t v_idx, std::size_t vl);
 
 /** \brief Single-field indexed gather (`vluxei32`). \ingroup common */
 template <typename T, std::size_t kFieldOffsetBytes>

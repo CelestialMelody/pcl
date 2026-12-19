@@ -96,14 +96,14 @@ sacModelPlaneRVVLoadXYZ (const uint8_t* points_base,
       sacModelPlaneRVVIndicesAreIdentityChunk (v_idx, start, vl))
   {
     pcl::rvv_load::strided_load3_f32m2<
-        sizeof (PointT), Layout::kX, Layout::kY, Layout::kZ>(
+        sizeof (PointT), Layout::offsets[0], Layout::offsets[1], Layout::offsets[2]>(
         points_base + start * sizeof (PointT), vl, v_px, v_py, v_pz);
     return;
   }
 
-  const vuint32m2_t v_off_pt = pcl::rvv_load::byte_offsets_u32m2<PointT> (v_idx, vl);
+  const vuint32m2_t v_off_pt = pcl::rvv::byte_offsets_u32m2<PointT> (v_idx, vl);
   pcl::rvv_load::indexed_load3_f32m2<
-      PointT, Layout::kX, Layout::kY, Layout::kZ>(
+      PointT, Layout::offsets[0], Layout::offsets[1], Layout::offsets[2]>(
       points_base, v_off_pt, vl, v_px, v_py, v_pz);
 }
 
@@ -268,15 +268,16 @@ pcl::SampleConsensusModelPlane<PointT>::countWithinDistance (
   return countWithinDistanceSSE (model_coefficients, threshold);
 #elif defined (__RVV10__)
   if constexpr (sizeof (pcl::index_t) == sizeof (std::uint32_t) &&
-                pcl::rvv::kRVVXYZPointCompatible<PointT> &&
-                pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z>)
+                pcl::rvv::XYZMembers<PointT>::alignedF32 &&
+                pcl::rvv::XYZFields<PointT>::alignedF32)
   {
-    using Layout = pcl::rvv::RVVXYZFloatFields<PointT>;
-    if constexpr (Layout::kX == offsetof (PointT, x) &&
-                  Layout::kY == offsetof (PointT, y) &&
-                  Layout::kZ == offsetof (PointT, z))
+    using Layout = pcl::rvv::XYZFields<PointT>;
+    using Members = pcl::rvv::XYZMembers<PointT>;
+    if constexpr (Layout::offsets[0] == Members::offsets[0] &&
+                  Layout::offsets[1] == Members::offsets[1] &&
+                  Layout::offsets[2] == Members::offsets[2])
     {
-      if (input_->size () <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+      if (pcl::rvv::offsetsFitU32<PointT>(input_->size ()))
         return countWithinDistanceRVV<Layout> (model_coefficients, threshold);
     }
   }
@@ -315,7 +316,7 @@ template <typename Layout> std::size_t
 pcl::SampleConsensusModelPlane<PointT>::countWithinDistanceRVV (
       const Eigen::VectorXf &model_coefficients, const double threshold, std::size_t i) const
 {
-  if (input_->points.size () > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+  if (!pcl::rvv::offsetsFitU32<PointT>(input_->points.size ()))
     return countWithinDistanceStandard (model_coefficients, threshold, i);
 
   std::size_t nr_p = 0;

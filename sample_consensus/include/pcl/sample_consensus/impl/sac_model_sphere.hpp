@@ -251,11 +251,11 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistance (
   return countWithinDistanceSSE (model_coefficients, threshold);
 #elif defined (__RVV10__)
   if constexpr (sizeof(pcl::index_t) == sizeof(std::uint32_t) &&
-                pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z>)
+                pcl::rvv::XYZFields<PointT>::alignedF32)
   {
     // Use the cloud size to bound the byte offsets of all valid indices.
-    if (input_->size () <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
-      return countWithinDistanceRVV<pcl::rvv::RVVXYZFloatFields<PointT>> (model_coefficients, threshold);
+    if (pcl::rvv::offsetsFitU32<PointT>(input_->size ()))
+      return countWithinDistanceRVV<pcl::rvv::XYZFields<PointT>> (model_coefficients, threshold);
   }
   return countWithinDistanceStandard (model_coefficients, threshold);
 #else
@@ -398,13 +398,13 @@ pcl::SampleConsensusModelSphere<PointT>::countWithinDistanceRVV (
 
     // Load indices and compute byte offsets: offset = index * sizeof(PointT)
     const vuint32m2_t v_idx = __riscv_vle32_v_u32m2(reinterpret_cast<const uint32_t*>(indices_ptr + i), vl);
-    const vuint32m2_t v_off = pcl::rvv_load::byte_offsets_u32m2<PointT>(v_idx, vl);
+    const vuint32m2_t v_off = pcl::rvv::byte_offsets_u32m2<PointT>(v_idx, vl);
 
     vfloat32m2_t v_px;
     vfloat32m2_t v_py;
     vfloat32m2_t v_pz;
     pcl::rvv_load::indexed_load3_f32m2<
-        PointT, Layout::kX, Layout::kY, Layout::kZ>(
+        PointT, Layout::offsets[0], Layout::offsets[1], Layout::offsets[2]>(
         points_base, v_off, vl, v_px, v_py, v_pz);
 
     // Broadcast Sphere Center
