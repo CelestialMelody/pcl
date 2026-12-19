@@ -56,9 +56,10 @@ weightScalar(const std::array<Eigen::MatrixXf, 3>& histograms,
   }
 
   for (std::size_t segment = 0; segment < histograms.size(); ++segment) {
-    const float scale =
-        sums[segment] == 0.0 ? 0.0f : static_cast<float>(100.0 / sums[segment]);
-    result.segment(offsets[segment], histograms[segment].cols()) *= scale;
+    const double scale = sums[segment] == 0.0 ? 0.0 : 100.0 / sums[segment];
+    for (Eigen::Index bin = 0; bin < histograms[segment].cols(); ++bin)
+      result[offsets[segment] + bin] =
+          static_cast<float>(result[offsets[segment] + bin] * scale);
   }
   return result;
 }
@@ -69,8 +70,41 @@ expectVectorNear(const Eigen::VectorXf& actual,
                  float tolerance)
 {
   ASSERT_EQ(actual.size(), expected.size());
-  for (Eigen::Index bin = 0; bin < actual.size(); ++bin)
+  for (Eigen::Index bin = 0; bin < actual.size(); ++bin) {
     EXPECT_NEAR(actual[bin], expected[bin], tolerance) << "bin=" << bin;
+    if (expected[bin] == 0.0f)
+      EXPECT_EQ(actual[bin], 0.0f) << "bin=" << bin;
+  }
+}
+
+std::array<Eigen::MatrixXf, 3>
+makeHistograms(const std::array<int, 3>& bins, int rows)
+{
+  std::array<Eigen::MatrixXf, 3> histograms;
+  for (std::size_t segment = 0; segment < histograms.size(); ++segment) {
+    histograms[segment].resize(rows, bins[segment]);
+    fillHistogram(histograms[segment], static_cast<int>(segment) + 2);
+  }
+  return histograms;
+}
+
+void
+expectWeighting(const std::array<Eigen::MatrixXf, 3>& histograms,
+                const pcl::Indices& indices,
+                const std::vector<float>& distances)
+{
+  const Eigen::VectorXf expected = weightScalar(histograms, indices, distances);
+  Estimator estimator;
+  Eigen::VectorXf actual = Eigen::VectorXf::Constant(2, -7.0f);
+  estimator.weightPointSPFHSignature(
+      histograms[0], histograms[1], histograms[2], indices, distances, actual);
+  expectVectorNear(actual, expected, 1e-5f);
+
+  // A nonzero output of the correct size must also be overwritten.
+  actual.setConstant(expected.size(), -7.0f);
+  estimator.weightPointSPFHSignature(
+      histograms[0], histograms[1], histograms[2], indices, distances, actual);
+  expectVectorNear(actual, expected, 1e-5f);
 }
 
 TEST(FPFHWeighting, HandlesRemappedRowsAndZeroDistance)
@@ -113,4 +147,61 @@ TEST(FPFHWeighting, SupportsNonDefaultBinCounts)
   expectVectorNear(actual, expected, 1e-5f);
 }
 
+TEST(FPFHWeighting, VariableBinsTotal33)
+{
+  // The total size is 33, but the second and third segments start at 10 and 21.
+  const auto histograms = makeHistograms({10, 11, 12}, 13);
+  expectWeighting(histograms, {9, 1, 9, 4, 12}, {0.39f, 0.0f, 0.75f, 0.48f, 0.57f});
+}
+
+TEST(FPFHWeighting, VariableBinsCrossVectorTail)
+{
+  auto histograms = makeHistograms({17, 33, 19}, 19);
+  histograms[1].setZero();
+  // The only nonzero row of the middle segment is skipped, so that segment is zero.
+  histograms[1].row(2).setConstant(50.0f);
+  expectWeighting(histograms, {17, 2, 4, 17, 15, 1},
+                  {0.31f, -0.0f, 0.53f, 0.91f, 0.5f, 0.37f});
+}
+
+TEST(FPFHWeighting, VariableBinsSingleAndEmpty)
+{
+  const auto histograms = makeHistograms({1, 1, 1}, 5);
+  expectWeighting(histograms, {3, 0, 3, 1}, {0.25f, 0.0f, 0.5f, 1.0f});
+  expectWeighting(histograms, {}, {});
+  expectWeighting(histograms, {4, 2}, {0.0f, -0.0f});
+
+  const auto narrow = makeHistograms({1, 1, 2}, 5);
+  expectWeighting(narrow, {3, 0, 3, 1}, {0.25f, 0.0f, 0.5f, 1.0f});
+
+  const auto mixed = makeHistograms({1, 5, 9}, 6);
+  expectWeighting(mixed, {5, 1, 4, 5}, {0.31f, 0.0f, 0.7f, 0.53f});
+  expectWeighting(mixed, {}, {});
+  expectWeighting(mixed, {5, 1}, {0.0f, -0.0f});
+}
+
+TEST(FPFHWeighting, VariableBinsContributionRounding)
+{
+  // Summing the rounded output bins instead of the contributions changes the scale.
+  auto histograms = makeHistograms({1, 7, 19}, 9);
+  histograms[1].setZero();
+  histograms[1].col(6).setConstant(100.0f);
+  histograms[2].col(18).setConstant(100.0f);
+
+  pcl::Indices indices(1024);
+  std::vector<float> distances(indices.size());
+  for (std::size_t i = 0; i < indices.size(); ++i) {
+    indices[i] = static_cast<pcl::index_t>((i * 7) % 9);
+    distances[i] = i % 31 == 0 ? 0.0f : 0.031f + 0.027f * static_cast<float>(i % 17);
+  }
+  expectWeighting(histograms, indices, distances);
+}
+
 } // namespace
+
+int
+main(int argc, char** argv)
+{
+  testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
