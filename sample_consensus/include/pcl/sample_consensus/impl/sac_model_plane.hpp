@@ -46,6 +46,71 @@
 #include <pcl/common/eigen.h>
 #include <pcl/common/concatenate.h>
 
+#if defined (__RVV10__)
+#include <pcl/rvv_point_load.h>
+#include <cmath>
+#include <limits>
+#endif
+
+#if defined (__RVV10__)
+namespace pcl {
+namespace detail {
+
+inline bool
+sacModelPlaneRVVIndicesMayBeIdentity (const pcl::index_t* indices_ptr,
+                                    const std::size_t start,
+                                    const std::size_t total_n)
+{
+  // Matching endpoints allow a per-chunk identity check, but do not prove it.
+  return start >= total_n ||
+         (total_n - 1 <= static_cast<std::size_t> (std::numeric_limits<pcl::index_t>::max ()) &&
+          indices_ptr[start] == static_cast<pcl::index_t> (start) &&
+          indices_ptr[total_n - 1] == static_cast<pcl::index_t> (total_n - 1));
+}
+
+inline bool
+sacModelPlaneRVVIndicesAreIdentityChunk (const vuint32m2_t& v_idx,
+                                       const std::size_t start,
+                                       const std::size_t vl)
+{
+  const vuint32m2_t v_expected =
+      __riscv_vadd_vx_u32m2 (__riscv_vid_v_u32m2 (vl),
+                            static_cast<uint32_t> (start),
+                            vl);
+  const vbool16_t v_mismatch = __riscv_vmsne_vv_u32m2_b16 (v_idx, v_expected, vl);
+  return __riscv_vcpop_m_b16 (v_mismatch, vl) == 0;
+}
+
+template <typename PointT, typename Layout>
+inline void
+sacModelPlaneRVVLoadXYZ (const uint8_t* points_base,
+                        const vuint32m2_t& v_idx,
+                        const bool indices_may_be_identity,
+                        const std::size_t start,
+                        const std::size_t vl,
+                        vfloat32m2_t& v_px,
+                        vfloat32m2_t& v_py,
+                        vfloat32m2_t& v_pz)
+{
+  if (indices_may_be_identity &&
+      sacModelPlaneRVVIndicesAreIdentityChunk (v_idx, start, vl))
+  {
+    pcl::rvv_load::strided_load3_f32m2<
+        sizeof (PointT), Layout::kX, Layout::kY, Layout::kZ>(
+        points_base + start * sizeof (PointT), vl, v_px, v_py, v_pz);
+    return;
+  }
+
+  const vuint32m2_t v_off_pt = pcl::rvv_load::byte_offsets_u32m2<PointT> (v_idx, vl);
+  pcl::rvv_load::indexed_load3_f32m2<
+      PointT, Layout::kX, Layout::kY, Layout::kZ>(
+      points_base, v_off_pt, vl, v_px, v_py, v_pz);
+}
+
+} // namespace detail
+} // namespace pcl
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 template <typename PointT> bool
 pcl::SampleConsensusModelPlane<PointT>::isSampleGood (const Indices &samples) const
@@ -201,6 +266,21 @@ pcl::SampleConsensusModelPlane<PointT>::countWithinDistance (
   return countWithinDistanceAVX (model_coefficients, threshold);
 #elif defined (__SSE__) && defined (__SSE2__) && defined (__SSE4_1__)
   return countWithinDistanceSSE (model_coefficients, threshold);
+#elif defined (__RVV10__)
+  if constexpr (sizeof (pcl::index_t) == sizeof (std::uint32_t) &&
+                pcl::rvv::kRVVXYZPointCompatible<PointT> &&
+                pcl::rvv::kRVVAlignedFloatFields<PointT, pcl::fields::x, pcl::fields::y, pcl::fields::z>)
+  {
+    using Layout = pcl::rvv::RVVXYZFloatFields<PointT>;
+    if constexpr (Layout::kX == offsetof (PointT, x) &&
+                  Layout::kY == offsetof (PointT, y) &&
+                  Layout::kZ == offsetof (PointT, z))
+    {
+      if (input_->size () <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+        return countWithinDistanceRVV<Layout> (model_coefficients, threshold);
+    }
+  }
+  return countWithinDistanceStandard (model_coefficients, threshold);
 #else
   return countWithinDistanceStandard (model_coefficients, threshold);
 #endif
@@ -228,6 +308,72 @@ pcl::SampleConsensusModelPlane<PointT>::countWithinDistanceStandard (
   }
   return (nr_p);
 }
+
+#if defined (__RVV10__)
+template <typename PointT>
+template <typename Layout> std::size_t
+pcl::SampleConsensusModelPlane<PointT>::countWithinDistanceRVV (
+      const Eigen::VectorXf &model_coefficients, const double threshold, std::size_t i) const
+{
+  if (input_->points.size () > pcl::rvv::rvvMaxU32ByteOffsetElements<PointT> ())
+    return countWithinDistanceStandard (model_coefficients, threshold, i);
+
+  std::size_t nr_p = 0;
+  const std::size_t total_n = indices_->size ();
+
+  // Plane coefficients of ax + by + cz + d = 0.
+  const float a = model_coefficients[0];
+  const float b = model_coefficients[1];
+  const float c = model_coefficients[2];
+  const float d = model_coefficients[3];
+
+  // A float residual is strictly below the double threshold exactly when it
+  // is below the smallest float greater than or equal to that threshold.
+  if (!(threshold > 0.0) || i >= total_n)
+    return 0;
+  float t = std::numeric_limits<float>::infinity ();
+  if (threshold <= std::numeric_limits<float>::max ())
+  {
+    t = static_cast<float> (threshold);
+    if (static_cast<double> (t) < threshold)
+      t = std::nextafter (t, std::numeric_limits<float>::infinity ());
+  }
+
+  const pcl::index_t* indices_ptr = indices_->data ();
+  const uint8_t* points_base = reinterpret_cast<const uint8_t*> (input_->points.data ());
+  const bool indices_may_be_identity =
+      pcl::detail::sacModelPlaneRVVIndicesMayBeIdentity (indices_ptr, i, total_n);
+
+  // The dynamic vector length handles the final partial batch as well.
+  for (; i < total_n; )
+  {
+    const std::size_t vl = __riscv_vsetvl_e32m2 (total_n - i);
+    const vuint32m2_t v_idx =
+        __riscv_vle32_v_u32m2 (reinterpret_cast<const uint32_t*> (indices_ptr + i), vl);
+
+    // Replicate scalar coefficients into vector registers for parallel computation.
+    const vfloat32m2_t v_a = __riscv_vfmv_v_f_f32m2 (a, vl);
+    const vfloat32m2_t v_b = __riscv_vfmv_v_f_f32m2 (b, vl);
+    const vfloat32m2_t v_c = __riscv_vfmv_v_f_f32m2 (c, vl);
+    const vfloat32m2_t v_d = __riscv_vfmv_v_f_f32m2 (d, vl);
+
+    vfloat32m2_t v_px;
+    vfloat32m2_t v_py;
+    vfloat32m2_t v_pz;
+    pcl::detail::sacModelPlaneRVVLoadXYZ<PointT, Layout> (
+        points_base, v_idx, indices_may_be_identity, i, vl, v_px, v_py, v_pz);
+
+    // Count each matching index occurrence directly from the comparison mask.
+    const vfloat32m2_t v_dist = distRVV_f32m2 (v_px, v_py, v_pz, v_a, v_b, v_c, v_d, vl);
+    const vbool16_t v_mask = __riscv_vmflt_vf_f32m2_b16 (v_dist, t, vl);
+    nr_p += __riscv_vcpop_m_b16 (v_mask, vl);
+
+    i += vl;
+  }
+
+  return nr_p;
+}
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 #if defined (__SSE__) && defined (__SSE2__) && defined (__SSE4_1__)

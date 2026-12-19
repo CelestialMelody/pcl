@@ -53,6 +53,9 @@
 #include <pcl/sample_consensus/sac_model_normal_plane.h>
 #include <pcl/sample_consensus/sac_model_normal_parallel_plane.h>
 
+#include <cmath>
+#include <numeric>
+
 using namespace pcl;
 using namespace pcl::io;
 
@@ -223,6 +226,51 @@ TEST (SampleConsensusModelPlane, SampleValidationNotEnoughSamples)
     Eigen::VectorXf modelCoefficients;
     EXPECT_FALSE (model->computeModelCoefficients (indices, modelCoefficients));
   }
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+TEST (SampleConsensusModelPlane, CountWithinDistanceDoubleThreshold)
+{
+  const Eigen::Vector4f plane (0.0f, 0.0f, 1.0f, 0.0f);
+  for (const std::size_t size : {1u, 17u}) {
+    auto cloud = pcl::make_shared<PointCloud<PointXYZI>> (size, 1);
+    for (auto& point : *cloud)
+      point = PointXYZI (0.0f, 0.0f, 0.5f, 1.0f);
+    cloud->back ().z = 0.125f;
+    SampleConsensusModelPlane<PointXYZI> model (cloud);
+
+    // The adjacent double above 0.125 rounds to 0.125f. The point is an
+    // inlier only for the former threshold, including when it is in a tail batch.
+    EXPECT_EQ (0u, model.countWithinDistance (plane, 0.125));
+    EXPECT_EQ (1u, model.countWithinDistance (plane, std::nextafter (0.125, 1.0)));
+    EXPECT_EQ (1u, model.countWithinDistance (plane, 0.1875));
+  }
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+TEST (SampleConsensusModelPlane, CountWithinDistanceRepeatedIndices)
+{
+  auto cloud = pcl::make_shared<PointCloud<PointXYZI>> (33, 1);
+  for (std::size_t i = 0; i < cloud->size (); ++i)
+    (*cloud)[i] = PointXYZI (0.0f, 0.0f, i % 4 == 0 ? 0.125f : 0.5f, 1.0f);
+
+  const Eigen::Vector4f plane (0.0f, 0.0f, 1.0f, -0.125f);
+  Indices indices (cloud->size ());
+  std::iota (indices.begin (), indices.end (), 0);
+  SampleConsensusModelPlane<PointXYZI> model (cloud, indices);
+  EXPECT_EQ (9u, model.countWithinDistance (plane, 0.25));
+
+  // The endpoints remain unchanged, but two extra inliers and one outlier
+  // replace three interior entries. Each occurrence contributes to the count.
+  indices[1] = indices[2] = 0;
+  indices[4] = 3;
+  model.setIndices (indices);
+  EXPECT_EQ (10u, model.countWithinDistance (plane, 0.25));
+
+  model.setIndices (Indices {32, 1, 16, 3, 0, 8, 9, 32, 10, 20, 4, 6, 7, 4, 12, 31, 0});
+  EXPECT_EQ (10u, model.countWithinDistance (plane, 0.25));
+  model.setIndices (Indices {});
+  EXPECT_EQ (0u, model.countWithinDistance (plane, 0.25));
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -296,6 +296,14 @@ namespace pcl
                               std::size_t i = 0) const;
 #endif
 
+#if defined (__RVV10__)
+      template <typename Layout>
+      std::size_t
+      countWithinDistanceRVV (const Eigen::VectorXf &model_coefficients,
+                              const double threshold,
+                              std::size_t i = 0) const;
+#endif
+
 #define PCLAT(POS) ((*input_)[(*indices_)[(POS)]])
 
 #ifdef __AVX__
@@ -327,6 +335,28 @@ inline __m128 dist4 (const std::size_t i, const __m128 &a_vec, const __m128 &b_v
 #undef PCLAT
 
 #if defined (__RVV10__)
+      /** \brief Plane distances with coefficients already broadcast into vectors. */
+      inline vfloat32m2_t
+      distRVV_f32m2 (const vfloat32m2_t &x_vec,
+                     const vfloat32m2_t &y_vec,
+                     const vfloat32m2_t &z_vec,
+                     const vfloat32m2_t &a_vec,
+                     const vfloat32m2_t &b_vec,
+                     const vfloat32m2_t &c_vec,
+                     const vfloat32m2_t &d_vec,
+                     const std::size_t vl) const
+      {
+        // Match the XYZ-first order of the ordinary RISC-V dot in the
+        // supported Release build. Keep fused multiply-add for the two products.
+        auto res = __riscv_vfmul_vv_f32m2 (b_vec, y_vec, vl);
+        res = __riscv_vfmacc_vv_f32m2 (res, a_vec, x_vec, vl);
+        res = __riscv_vfmacc_vv_f32m2 (res, c_vec, z_vec, vl);
+        res = __riscv_vfadd_vv_f32m2 (res, d_vec, vl);
+
+        // Clearing the sign bit gives the absolute distance.
+        return __riscv_vfsgnjx_vv_f32m2 (res, res, vl);
+      }
+
       /** \brief Distance to the plane for coordinates already loaded by the caller. */
       static inline vfloat32m2_t
       distRVV_f32m2 (vfloat32m2_t x,
