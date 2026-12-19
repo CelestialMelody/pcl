@@ -135,6 +135,10 @@ namespace pcl
         * \param[in] model_coefficients the coefficients of a plane model that we need to compute distances to
         * \param[in] threshold a maximum admissible distance threshold for determining the inliers from the outliers
         * \param[out] inliers the resultant model inliers
+        * \note The RVV path requires unit point normals and a unit plane normal.
+        * It uses both directions directly. The standard path normalizes them
+        * when computing the angle, so non-unit inputs can change which points
+        * are selected and the residuals stored for them.
         */
       void 
       selectWithinDistance (const Eigen::VectorXf &model_coefficients, 
@@ -146,6 +150,10 @@ namespace pcl
         * \param[in] model_coefficients the coefficients of a model that we need to compute distances to
         * \param[in] threshold maximum admissible distance threshold for determining the inliers from the outliers
         * \return the resultant number of inliers
+        * \note The SSE, AVX and RVV loops require unit point normals and a unit
+        * plane normal. They use both directions directly. SSE and AVX process
+        * leftover points with the standard path, which normalizes both directions
+        * for the angle. RVV uses a shorter vector for the final partial batch.
         */
       std::size_t
       countWithinDistance (const Eigen::VectorXf &model_coefficients,
