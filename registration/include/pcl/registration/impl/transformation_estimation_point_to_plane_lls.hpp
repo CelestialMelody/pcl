@@ -43,6 +43,11 @@
 
 #include <pcl/cloud_iterator.h>
 
+#include <Eigen/LU>
+
+#include <cmath>
+#include <cstddef>
+
 #if defined(__RVV10__)
 #include <pcl/rvv_point_load.h>
 #include <pcl/rvv_point_traits.h>
@@ -51,8 +56,6 @@
 #include <riscv_vector.h>
 
 #include <algorithm>
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -62,7 +65,6 @@ namespace pcl {
 
 namespace registration {
 
-#if defined(__RVV10__)
 namespace detail {
 
 struct PointToPlaneLLSNormalEquation {
@@ -91,6 +93,83 @@ completePointToPlaneLLSNormalEquation(PointToPlaneLLSNormalEquation& eq)
   eq.ata.coeffRef(34) = eq.ata.coeff(29);
 }
 
+// Use the same row expression and accumulation order for iterator and indexed
+// retries. Both accessors support operator->, including ordinary point pointers.
+template <typename SourceIterator, typename TargetIterator>
+inline void
+accumulatePointToPlaneLLSPair(SourceIterator& source_it,
+                              TargetIterator& target_it,
+                              PointToPlaneLLSNormalEquation& eq)
+{
+  auto& ATA = eq.ata;
+  auto& ATb = eq.atb;
+  if (!std::isfinite(source_it->x) || !std::isfinite(source_it->y) ||
+      !std::isfinite(source_it->z) || !std::isfinite(target_it->x) ||
+      !std::isfinite(target_it->y) || !std::isfinite(target_it->z) ||
+      !std::isfinite(target_it->normal_x) || !std::isfinite(target_it->normal_y) ||
+      !std::isfinite(target_it->normal_z))
+    return;
+
+  const float& sx = source_it->x;
+  const float& sy = source_it->y;
+  const float& sz = source_it->z;
+  const float& dx = target_it->x;
+  const float& dy = target_it->y;
+  const float& dz = target_it->z;
+  const float& nx = target_it->normal[0];
+  const float& ny = target_it->normal[1];
+  const float& nz = target_it->normal[2];
+
+  double a = nz * sy - ny * sz;
+  double b = nx * sz - nz * sx;
+  double c = ny * sx - nx * sy;
+
+  //    0  1  2  3  4  5
+  //    6  7  8  9 10 11
+  //   12 13 14 15 16 17
+  //   18 19 20 21 22 23
+  //   24 25 26 27 28 29
+  //   30 31 32 33 34 35
+
+  ATA.coeffRef(0) += a * a;
+  ATA.coeffRef(1) += a * b;
+  ATA.coeffRef(2) += a * c;
+  ATA.coeffRef(3) += a * nx;
+  ATA.coeffRef(4) += a * ny;
+  ATA.coeffRef(5) += a * nz;
+  ATA.coeffRef(7) += b * b;
+  ATA.coeffRef(8) += b * c;
+  ATA.coeffRef(9) += b * nx;
+  ATA.coeffRef(10) += b * ny;
+  ATA.coeffRef(11) += b * nz;
+  ATA.coeffRef(14) += c * c;
+  ATA.coeffRef(15) += c * nx;
+  ATA.coeffRef(16) += c * ny;
+  ATA.coeffRef(17) += c * nz;
+  ATA.coeffRef(21) += nx * nx;
+  ATA.coeffRef(22) += nx * ny;
+  ATA.coeffRef(23) += nx * nz;
+  ATA.coeffRef(28) += ny * ny;
+  ATA.coeffRef(29) += ny * nz;
+  ATA.coeffRef(35) += nz * nz;
+
+  double d = nx * dx + ny * dy + nz * dz - nx * sx - ny * sy - nz * sz;
+  ATb.coeffRef(0) += a * d;
+  ATb.coeffRef(1) += b * d;
+  ATb.coeffRef(2) += c * d;
+  ATb.coeffRef(3) += nx * d;
+  ATb.coeffRef(4) += ny * d;
+  ATb.coeffRef(5) += nz * d;
+}
+
+inline Eigen::Matrix<double, 6, 1>
+solvePointToPlaneLLSOrdinary(PointToPlaneLLSNormalEquation& eq)
+{
+  completePointToPlaneLLSNormalEquation(eq);
+  return eq.ata.inverse() * eq.atb;
+}
+
+#if defined(__RVV10__)
 template <typename Scalar>
 inline void
 constructPointToPlaneLLSTransformationMatrix(
@@ -177,6 +256,61 @@ reducePointToPlaneLLSSumF64M2(vfloat64m2_t value, const std::size_t vl)
   return __riscv_vfmv_f_s_f64m1_f64(reduced);
 }
 
+inline void
+computePointToPlaneLLSReductionVectors(vfloat32m1_t sx,
+                                       vfloat32m1_t sy,
+                                       vfloat32m1_t sz,
+                                       vfloat32m1_t dx,
+                                       vfloat32m1_t dy,
+                                       vfloat32m1_t dz,
+                                       const std::size_t vl,
+                                       vfloat32m1_t& a,
+                                       vfloat32m1_t& b,
+                                       vfloat32m1_t& c,
+                                       vfloat32m1_t& d,
+                                       vfloat32m1_t& nx,
+                                       vfloat32m1_t& ny,
+                                       vfloat32m1_t& nz,
+                                       vbool32_t& keep)
+{
+  // Mask the same nine fields as the iterator and zero excluded contributions.
+  keep = finitePointToPlaneLLSF32M1(sx, vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(sy, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(sz, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dx, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dy, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dz, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(nx, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(ny, vl), vl);
+  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(nz, vl), vl);
+
+  // vfmsac computes lhs * rhs - dst, giving the signs of the cross product p x n.
+  a = __riscv_vfmul_vv_f32m1(ny, sz, vl);
+  a = __riscv_vfmsac_vv_f32m1(a, nz, sy, vl);
+  b = __riscv_vfmul_vv_f32m1(nz, sx, vl);
+  b = __riscv_vfmsac_vv_f32m1(b, nx, sz, vl);
+  c = __riscv_vfmul_vv_f32m1(nx, sy, vl);
+  c = __riscv_vfmsac_vv_f32m1(c, ny, sx, vl);
+
+  // Match the tested iterator's rounding order: round the y product first,
+  // then fuse the x and z terms before subtracting the source projection.
+  d = __riscv_vfmul_vv_f32m1(ny, dy, vl);
+  d = __riscv_vfmacc_vv_f32m1(d, nx, dx, vl);
+  d = __riscv_vfmacc_vv_f32m1(d, nz, dz, vl);
+  d = __riscv_vfnmsac_vv_f32m1(d, nx, sx, vl);
+  d = __riscv_vfnmsac_vv_f32m1(d, ny, sy, vl);
+  d = __riscv_vfnmsac_vv_f32m1(d, nz, sz, vl);
+
+  const vfloat32m1_t zero = __riscv_vfmv_v_f_f32m1(0.0f, vl);
+  a = __riscv_vmerge_vvm_f32m1(zero, a, keep, vl);
+  b = __riscv_vmerge_vvm_f32m1(zero, b, keep, vl);
+  c = __riscv_vmerge_vvm_f32m1(zero, c, keep, vl);
+  d = __riscv_vmerge_vvm_f32m1(zero, d, keep, vl);
+  nx = __riscv_vmerge_vvm_f32m1(zero, nx, keep, vl);
+  ny = __riscv_vmerge_vvm_f32m1(zero, ny, keep, vl);
+  nz = __riscv_vmerge_vvm_f32m1(zero, nz, keep, vl);
+}
+
 template <typename PointSource,
           typename PointTarget,
           typename SrcLayout,
@@ -215,58 +349,28 @@ loadPointToPlaneLLSFullReductionVectors(const std::uint8_t* source_base,
   ny = __riscv_vlse32_v_f32m1(
       reinterpret_cast<const float*>(target_base + i * sizeof(PointTarget) + TgtLayout::kNY),
       sizeof(PointTarget), vl);
-  nz = __riscv_vlse32_v_f32m1(
-      reinterpret_cast<const float*>(target_base + i * sizeof(PointTarget) + TgtLayout::kNZ),
-      sizeof(PointTarget), vl);
+  nz = __riscv_vlse32_v_f32m1(reinterpret_cast<const float*>(target_base +
+                                                             i * sizeof(PointTarget) +
+                                                             TgtLayout::kNZ),
+                              sizeof(PointTarget),
+                              vl);
 
-  // Mask the same nine fields as the iterator and count valid pairs only in group A.
-  keep = finitePointToPlaneLLSF32M1(sx, vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(sy, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(sz, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dx, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dy, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(dz, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(nx, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(ny, vl), vl);
-  keep = __riscv_vmand_mm_b32(keep, finitePointToPlaneLLSF32M1(nz, vl), vl);
-
-  // vfmsac computes lhs * rhs - dst, giving the signs of the cross product p x n.
-  a = __riscv_vfmul_vv_f32m1(ny, sz, vl);
-  a = __riscv_vfmsac_vv_f32m1(a, nz, sy, vl);
-  b = __riscv_vfmul_vv_f32m1(nz, sx, vl);
-  b = __riscv_vfmsac_vv_f32m1(b, nx, sz, vl);
-  c = __riscv_vfmul_vv_f32m1(nx, sy, vl);
-  c = __riscv_vfmsac_vv_f32m1(c, ny, sx, vl);
-
-  // Match the tested iterator's rounding order: round the y product first,
-  // then fuse the x and z terms before subtracting the source projection.
-  d = __riscv_vfmul_vv_f32m1(ny, dy, vl);
-  d = __riscv_vfmacc_vv_f32m1(d, nx, dx, vl);
-  d = __riscv_vfmacc_vv_f32m1(d, nz, dz, vl);
-  d = __riscv_vfnmsac_vv_f32m1(d, nx, sx, vl);
-  d = __riscv_vfnmsac_vv_f32m1(d, ny, sy, vl);
-  d = __riscv_vfnmsac_vv_f32m1(d, nz, sz, vl);
-
-  const vfloat32m1_t zero = __riscv_vfmv_v_f_f32m1(0.0f, vl);
-  a = __riscv_vmerge_vvm_f32m1(zero, a, keep, vl);
-  b = __riscv_vmerge_vvm_f32m1(zero, b, keep, vl);
-  c = __riscv_vmerge_vvm_f32m1(zero, c, keep, vl);
-  d = __riscv_vmerge_vvm_f32m1(zero, d, keep, vl);
-  nx = __riscv_vmerge_vvm_f32m1(zero, nx, keep, vl);
-  ny = __riscv_vmerge_vvm_f32m1(zero, ny, keep, vl);
-  nz = __riscv_vmerge_vvm_f32m1(zero, nz, keep, vl);
+  computePointToPlaneLLSReductionVectors(
+      sx, sy, sz, dx, dy, dz, vl, a, b, c, d, nx, ny, nz, keep);
 }
 
+// Store only the current block. A 64-row block occupies 1792 bytes.
+struct PointToPlaneLLSRowBlock {
+  static constexpr std::size_t max_rows = 64;
+  float a[max_rows], b[max_rows], c[max_rows], d[max_rows];
+  float nx[max_rows], ny[max_rows], nz[max_rows];
+};
+
 // Read each block in four passes to keep fewer accumulators live at once.
-// f32m1 and f64m2 have the same lane count, so products can accumulate directly in double.
-template <typename PointSource,
-          typename PointTarget,
-          typename SrcLayout,
-          typename TgtLayout>
+// f32m1 and f64m2 have the same lane count, so products can accumulate directly in
+// double.
 inline void
-accumulatePointToPlaneLLSBlockGroupA(const std::uint8_t* source_base,
-                                     const std::uint8_t* target_base,
-                                     const std::size_t begin,
+accumulatePointToPlaneLLSBlockGroupA(const PointToPlaneLLSRowBlock& rows,
                                      const std::size_t end,
                                      PointToPlaneLLSNormalEquation& eq)
 {
@@ -274,17 +378,15 @@ accumulatePointToPlaneLLSBlockGroupA(const std::uint8_t* source_base,
   const vfloat64m2_t zero = __riscv_vfmv_v_f_f64m2(0.0, vlmax);
   vfloat64m2_t aa = zero, ab = zero, ac = zero, anx = zero, any = zero, anz = zero;
   vfloat64m2_t ad = zero;
-  for (std::size_t i = begin; i < end;) {
+  for (std::size_t i = 0; i < end;) {
     const std::size_t vl = __riscv_vsetvl_e32m1(end - i);
-    vfloat32m1_t a, b, c, d, nx, ny, nz;
-    vbool32_t keep;
-    loadPointToPlaneLLSFullReductionVectors<
-        PointSource,
-        PointTarget,
-        SrcLayout,
-        TgtLayout>(
-        source_base, target_base, i, vl, a, b, c, d, nx, ny, nz, keep);
-    eq.accepted_points += __riscv_vcpop_m_b32(keep, vl);
+    const auto a = __riscv_vle32_v_f32m1(rows.a + i, vl);
+    const auto b = __riscv_vle32_v_f32m1(rows.b + i, vl);
+    const auto c = __riscv_vle32_v_f32m1(rows.c + i, vl);
+    const auto d = __riscv_vle32_v_f32m1(rows.d + i, vl);
+    const auto nx = __riscv_vle32_v_f32m1(rows.nx + i, vl);
+    const auto ny = __riscv_vle32_v_f32m1(rows.ny + i, vl);
+    const auto nz = __riscv_vle32_v_f32m1(rows.nz + i, vl);
     aa = __riscv_vfwmacc_vv_f64m2_tu(aa, a, a, vl);
     ab = __riscv_vfwmacc_vv_f64m2_tu(ab, a, b, vl);
     ac = __riscv_vfwmacc_vv_f64m2_tu(ac, a, c, vl);
@@ -303,30 +405,22 @@ accumulatePointToPlaneLLSBlockGroupA(const std::uint8_t* source_base,
   eq.atb.coeffRef(0) += reducePointToPlaneLLSSumF64M2(ad, vlmax);
 }
 
-template <typename PointSource,
-          typename PointTarget,
-          typename SrcLayout,
-          typename TgtLayout>
 inline void
-accumulatePointToPlaneLLSBlockGroupB(const std::uint8_t* source_base,
-                                     const std::uint8_t* target_base,
-                                     const std::size_t begin,
+accumulatePointToPlaneLLSBlockGroupB(const PointToPlaneLLSRowBlock& rows,
                                      const std::size_t end,
                                      PointToPlaneLLSNormalEquation& eq)
 {
   const std::size_t vlmax = __riscv_vsetvlmax_e32m1();
   const vfloat64m2_t zero = __riscv_vfmv_v_f_f64m2(0.0, vlmax);
   vfloat64m2_t bb = zero, bc = zero, bnx = zero, bny = zero, bnz = zero, bd = zero;
-  for (std::size_t i = begin; i < end;) {
+  for (std::size_t i = 0; i < end;) {
     const std::size_t vl = __riscv_vsetvl_e32m1(end - i);
-    vfloat32m1_t a, b, c, d, nx, ny, nz;
-    vbool32_t keep;
-    loadPointToPlaneLLSFullReductionVectors<
-        PointSource,
-        PointTarget,
-        SrcLayout,
-        TgtLayout>(
-        source_base, target_base, i, vl, a, b, c, d, nx, ny, nz, keep);
+    const auto b = __riscv_vle32_v_f32m1(rows.b + i, vl);
+    const auto c = __riscv_vle32_v_f32m1(rows.c + i, vl);
+    const auto d = __riscv_vle32_v_f32m1(rows.d + i, vl);
+    const auto nx = __riscv_vle32_v_f32m1(rows.nx + i, vl);
+    const auto ny = __riscv_vle32_v_f32m1(rows.ny + i, vl);
+    const auto nz = __riscv_vle32_v_f32m1(rows.nz + i, vl);
     bb = __riscv_vfwmacc_vv_f64m2_tu(bb, b, b, vl);
     bc = __riscv_vfwmacc_vv_f64m2_tu(bc, b, c, vl);
     bnx = __riscv_vfwmacc_vv_f64m2_tu(bnx, b, nx, vl);
@@ -343,30 +437,21 @@ accumulatePointToPlaneLLSBlockGroupB(const std::uint8_t* source_base,
   eq.atb.coeffRef(1) += reducePointToPlaneLLSSumF64M2(bd, vlmax);
 }
 
-template <typename PointSource,
-          typename PointTarget,
-          typename SrcLayout,
-          typename TgtLayout>
 inline void
-accumulatePointToPlaneLLSBlockGroupC(const std::uint8_t* source_base,
-                                     const std::uint8_t* target_base,
-                                     const std::size_t begin,
+accumulatePointToPlaneLLSBlockGroupC(const PointToPlaneLLSRowBlock& rows,
                                      const std::size_t end,
                                      PointToPlaneLLSNormalEquation& eq)
 {
   const std::size_t vlmax = __riscv_vsetvlmax_e32m1();
   const vfloat64m2_t zero = __riscv_vfmv_v_f_f64m2(0.0, vlmax);
   vfloat64m2_t cc = zero, cnx = zero, cny = zero, cnz = zero, cd = zero;
-  for (std::size_t i = begin; i < end;) {
+  for (std::size_t i = 0; i < end;) {
     const std::size_t vl = __riscv_vsetvl_e32m1(end - i);
-    vfloat32m1_t a, b, c, d, nx, ny, nz;
-    vbool32_t keep;
-    loadPointToPlaneLLSFullReductionVectors<
-        PointSource,
-        PointTarget,
-        SrcLayout,
-        TgtLayout>(
-        source_base, target_base, i, vl, a, b, c, d, nx, ny, nz, keep);
+    const auto c = __riscv_vle32_v_f32m1(rows.c + i, vl);
+    const auto d = __riscv_vle32_v_f32m1(rows.d + i, vl);
+    const auto nx = __riscv_vle32_v_f32m1(rows.nx + i, vl);
+    const auto ny = __riscv_vle32_v_f32m1(rows.ny + i, vl);
+    const auto nz = __riscv_vle32_v_f32m1(rows.nz + i, vl);
     cc = __riscv_vfwmacc_vv_f64m2_tu(cc, c, c, vl);
     cnx = __riscv_vfwmacc_vv_f64m2_tu(cnx, c, nx, vl);
     cny = __riscv_vfwmacc_vv_f64m2_tu(cny, c, ny, vl);
@@ -381,14 +466,8 @@ accumulatePointToPlaneLLSBlockGroupC(const std::uint8_t* source_base,
   eq.atb.coeffRef(2) += reducePointToPlaneLLSSumF64M2(cd, vlmax);
 }
 
-template <typename PointSource,
-          typename PointTarget,
-          typename SrcLayout,
-          typename TgtLayout>
 inline void
-accumulatePointToPlaneLLSBlockGroupN(const std::uint8_t* source_base,
-                                     const std::uint8_t* target_base,
-                                     const std::size_t begin,
+accumulatePointToPlaneLLSBlockGroupN(const PointToPlaneLLSRowBlock& rows,
                                      const std::size_t end,
                                      PointToPlaneLLSNormalEquation& eq)
 {
@@ -397,16 +476,12 @@ accumulatePointToPlaneLLSBlockGroupN(const std::uint8_t* source_base,
   vfloat64m2_t nxnx = zero, nxny = zero, nxnz = zero;
   vfloat64m2_t nyny = zero, nynz = zero, nznz = zero;
   vfloat64m2_t nxd = zero, nyd = zero, nzd = zero;
-  for (std::size_t i = begin; i < end;) {
+  for (std::size_t i = 0; i < end;) {
     const std::size_t vl = __riscv_vsetvl_e32m1(end - i);
-    vfloat32m1_t a, b, c, d, nx, ny, nz;
-    vbool32_t keep;
-    loadPointToPlaneLLSFullReductionVectors<
-        PointSource,
-        PointTarget,
-        SrcLayout,
-        TgtLayout>(
-        source_base, target_base, i, vl, a, b, c, d, nx, ny, nz, keep);
+    const auto d = __riscv_vle32_v_f32m1(rows.d + i, vl);
+    const auto nx = __riscv_vle32_v_f32m1(rows.nx + i, vl);
+    const auto ny = __riscv_vle32_v_f32m1(rows.ny + i, vl);
+    const auto nz = __riscv_vle32_v_f32m1(rows.nz + i, vl);
     nxnx = __riscv_vfwmacc_vv_f64m2_tu(nxnx, nx, nx, vl);
     nxny = __riscv_vfwmacc_vv_f64m2_tu(nxny, nx, ny, vl);
     nxnz = __riscv_vfwmacc_vv_f64m2_tu(nxnz, nx, nz, vl);
@@ -429,6 +504,41 @@ accumulatePointToPlaneLLSBlockGroupN(const std::uint8_t* source_base,
   eq.atb.coeffRef(5) += reducePointToPlaneLLSSumF64M2(nzd, vlmax);
 }
 
+// Form the rows once, then reuse the filtered coefficients in all four groups.
+template <typename LoadRows>
+inline void
+accumulatePointToPlaneLLSBlocks(std::size_t nr_points,
+                                const LoadRows& load_rows,
+                                PointToPlaneLLSNormalEquation& eq)
+{
+  constexpr auto block_rows = PointToPlaneLLSRowBlock::max_rows;
+  PointToPlaneLLSRowBlock rows;
+  eq = PointToPlaneLLSNormalEquation{};
+  for (std::size_t begin = 0; begin < nr_points;) {
+    const std::size_t count = std::min(block_rows, nr_points - begin);
+    for (std::size_t i = 0; i < count;) {
+      const std::size_t vl = __riscv_vsetvl_e32m1(count - i);
+      vfloat32m1_t a, b, c, d, nx, ny, nz;
+      vbool32_t keep;
+      load_rows(begin + i, vl, a, b, c, d, nx, ny, nz, keep);
+      eq.accepted_points += __riscv_vcpop_m_b32(keep, vl);
+      __riscv_vse32_v_f32m1(rows.a + i, a, vl);
+      __riscv_vse32_v_f32m1(rows.b + i, b, vl);
+      __riscv_vse32_v_f32m1(rows.c + i, c, vl);
+      __riscv_vse32_v_f32m1(rows.d + i, d, vl);
+      __riscv_vse32_v_f32m1(rows.nx + i, nx, vl);
+      __riscv_vse32_v_f32m1(rows.ny + i, ny, vl);
+      __riscv_vse32_v_f32m1(rows.nz + i, nz, vl);
+      i += vl;
+    }
+    accumulatePointToPlaneLLSBlockGroupA(rows, count, eq);
+    accumulatePointToPlaneLLSBlockGroupB(rows, count, eq);
+    accumulatePointToPlaneLLSBlockGroupC(rows, count, eq);
+    accumulatePointToPlaneLLSBlockGroupN(rows, count, eq);
+    begin += count;
+  }
+}
+
 template <typename PointSource, typename PointTarget>
 inline bool
 buildPointToPlaneLLSFullCloudBlockRVVFusedFormula(
@@ -445,50 +555,36 @@ buildPointToPlaneLLSFullCloudBlockRVVFusedFormula(
     return false;
   }
   else {
-    // Check the point count, vector length and 32-bit byte offset limits for both clouds.
+    // Check the point count, vector length and 32-bit byte offset limits for both
+    // clouds.
     if (cloud_tgt.size() != nr_points || nr_points < 64 ||
-        __riscv_vsetvlmax_e32m1() > 64 ||
+        __riscv_vsetvlmax_e32m1() > PointToPlaneLLSRowBlock::max_rows ||
         cloud_src.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointSource>() ||
         cloud_tgt.size() > pcl::rvv::rvvMaxU32ByteOffsetElements<PointTarget>()) {
       return false;
     }
 
-    constexpr std::size_t kBlockChunks = 8;
-    const std::size_t vlmax = __riscv_vsetvlmax_e32m1();
-    const std::size_t block_rows =
-        std::max<std::size_t>(vlmax, vlmax * kBlockChunks);
-    eq = PointToPlaneLLSNormalEquation{};
     const auto* source_base =
         reinterpret_cast<const std::uint8_t*>(cloud_src.points.data());
     const auto* target_base =
         reinterpret_cast<const std::uint8_t*>(cloud_tgt.points.data());
-    for (std::size_t begin = 0; begin < nr_points; begin += block_rows) {
-      const std::size_t end = std::min(nr_points, begin + block_rows);
-      accumulatePointToPlaneLLSBlockGroupA<
-          PointSource,
-          PointTarget,
-          SrcLayout,
-          TgtLayout>(
-          source_base, target_base, begin, end, eq);
-      accumulatePointToPlaneLLSBlockGroupB<
-          PointSource,
-          PointTarget,
-          SrcLayout,
-          TgtLayout>(
-          source_base, target_base, begin, end, eq);
-      accumulatePointToPlaneLLSBlockGroupC<
-          PointSource,
-          PointTarget,
-          SrcLayout,
-          TgtLayout>(
-          source_base, target_base, begin, end, eq);
-      accumulatePointToPlaneLLSBlockGroupN<
-          PointSource,
-          PointTarget,
-          SrcLayout,
-          TgtLayout>(
-          source_base, target_base, begin, end, eq);
-    }
+    const auto load_rows = [&](std::size_t i,
+                               std::size_t vl,
+                               vfloat32m1_t& a,
+                               vfloat32m1_t& b,
+                               vfloat32m1_t& c,
+                               vfloat32m1_t& d,
+                               vfloat32m1_t& nx,
+                               vfloat32m1_t& ny,
+                               vfloat32m1_t& nz,
+                               vbool32_t& keep) {
+      loadPointToPlaneLLSFullReductionVectors<PointSource,
+                                              PointTarget,
+                                              SrcLayout,
+                                              TgtLayout>(
+          source_base, target_base, i, vl, a, b, c, d, nx, ny, nz, keep);
+    };
+    accumulatePointToPlaneLLSBlocks(nr_points, load_rows, eq);
     return true;
   }
 }
@@ -511,10 +607,9 @@ estimatePointToPlaneLLSFullCloudBlockRVVFusedFormula(
 
 template <typename PointSource, typename PointTarget, typename Scalar>
 inline bool
-estimatePointToPlaneLLSFullCloudRVV(
-    const pcl::PointCloud<PointSource>& cloud_src,
-    const pcl::PointCloud<PointTarget>& cloud_tgt,
-    Eigen::Matrix<Scalar, 4, 4>& transformation_matrix)
+estimatePointToPlaneLLSFullCloudRVV(const pcl::PointCloud<PointSource>& cloud_src,
+                                    const pcl::PointCloud<PointTarget>& cloud_tgt,
+                                    Eigen::Matrix<Scalar, 4, 4>& transformation_matrix)
 {
   if constexpr (std::is_same_v<Scalar, float>) {
     return estimatePointToPlaneLLSFullCloudBlockRVVFusedFormula(
@@ -522,8 +617,272 @@ estimatePointToPlaneLLSFullCloudRVV(
   }
   return false;
 }
+
+template <typename PointT, std::size_t X, std::size_t Y, std::size_t Z>
+inline void
+loadPointToPlaneLLSIndexedFields(const std::uint8_t* base,
+                                 vuint32m2_t offsets,
+                                 std::size_t vl,
+                                 vfloat32m1_t& x,
+                                 vfloat32m1_t& y,
+                                 vfloat32m1_t& z)
+{
+  // Only the first e32,m1 lanes are active. Reuse the common indexed loader,
+  // then use its low register for the existing e32,m1 row computation.
+  vfloat32m2_t vx, vy, vz;
+  pcl::rvv_load::indexed_load3_f32m2<PointT, X, Y, Z>(base, offsets, vl, vx, vy, vz);
+  x = __riscv_vlmul_trunc_v_f32m2_f32m1(vx);
+  y = __riscv_vlmul_trunc_v_f32m2_f32m1(vy);
+  z = __riscv_vlmul_trunc_v_f32m2_f32m1(vz);
+}
+
+template <bool IndexedTarget, typename PairRecords>
+inline void
+loadPointToPlaneLLSPairIndices(const PairRecords& pairs,
+                               const pcl::Indices* indices_tgt,
+                               std::size_t i,
+                               std::size_t vl,
+                               vuint32m2_t& src,
+                               vuint32m2_t& tgt)
+{
+  if constexpr (std::is_same_v<PairRecords, pcl::Correspondences>) {
+    // Correspondence distance/weight is irrelevant to the unweighted estimator.
+    const auto& first = pairs[i];
+    src = __riscv_vlse32_v_u32m2(
+        reinterpret_cast<const std::uint32_t*>(&first.index_query), sizeof(first), vl);
+    tgt = __riscv_vlse32_v_u32m2(
+        reinterpret_cast<const std::uint32_t*>(&first.index_match), sizeof(first), vl);
+  }
+  else {
+    src = __riscv_vle32_v_u32m2(
+        reinterpret_cast<const std::uint32_t*>(pairs.data() + i), vl);
+    if constexpr (IndexedTarget)
+      tgt = __riscv_vle32_v_u32m2(
+          reinterpret_cast<const std::uint32_t*>(indices_tgt->data() + i), vl);
+  }
+}
+
+template <bool IndexedTarget,
+          typename PointSource,
+          typename PointTarget,
+          typename PairRecords>
+inline void
+loadPointToPlaneLLSIndexedReductionVectors(const std::uint8_t* source_base,
+                                           const std::uint8_t* target_base,
+                                           const PairRecords& pairs,
+                                           const pcl::Indices* indices_tgt,
+                                           std::size_t i,
+                                           std::size_t vl,
+                                           vfloat32m1_t& a,
+                                           vfloat32m1_t& b,
+                                           vfloat32m1_t& c,
+                                           vfloat32m1_t& d,
+                                           vfloat32m1_t& nx,
+                                           vfloat32m1_t& ny,
+                                           vfloat32m1_t& nz,
+                                           vbool32_t& keep)
+{
+  using SrcLayout = pcl::rvv::RVVXYZFloatLayout<PointSource>;
+  using TgtLayout = pcl::rvv::RVVXYZNormalFloatLayout<PointTarget>;
+  vuint32m2_t src_indices, tgt_indices;
+  loadPointToPlaneLLSPairIndices<IndexedTarget>(
+      pairs, indices_tgt, i, vl, src_indices, tgt_indices);
+  vfloat32m1_t sx, sy, sz, dx, dy, dz;
+  const auto src_offsets =
+      pcl::rvv_load::byte_offsets_u32m2<PointSource>(src_indices, vl);
+  loadPointToPlaneLLSIndexedFields<PointSource,
+                                   SrcLayout::kX,
+                                   SrcLayout::kY,
+                                   SrcLayout::kZ>(
+      source_base, src_offsets, vl, sx, sy, sz);
+  if constexpr (IndexedTarget) {
+    const auto tgt_offsets =
+        pcl::rvv_load::byte_offsets_u32m2<PointTarget>(tgt_indices, vl);
+    loadPointToPlaneLLSIndexedFields<PointTarget,
+                                     TgtLayout::kX,
+                                     TgtLayout::kY,
+                                     TgtLayout::kZ>(
+        target_base, tgt_offsets, vl, dx, dy, dz);
+    loadPointToPlaneLLSIndexedFields<PointTarget,
+                                     TgtLayout::kNX,
+                                     TgtLayout::kNY,
+                                     TgtLayout::kNZ>(
+        target_base, tgt_offsets, vl, nx, ny, nz);
+  }
+  else {
+    const auto* base = target_base + i * sizeof(PointTarget);
+    pcl::rvv_load::strided_load3_f32m1<sizeof(PointTarget),
+                                       TgtLayout::kX,
+                                       TgtLayout::kY,
+                                       TgtLayout::kZ>(base, vl, dx, dy, dz);
+    pcl::rvv_load::strided_load3_f32m1<sizeof(PointTarget),
+                                       TgtLayout::kNX,
+                                       TgtLayout::kNY,
+                                       TgtLayout::kNZ>(base, vl, nx, ny, nz);
+  }
+  computePointToPlaneLLSReductionVectors(
+      sx, sy, sz, dx, dy, dz, vl, a, b, c, d, nx, ny, nz, keep);
+}
+
+inline constexpr std::size_t kPointToPlaneLLSMinIndexedPairs = 64;
+
+template <typename PointSource, typename PointTarget>
+inline bool
+pointToPlaneLLSIndexedRangeSupported(std::size_t source_count,
+                                     std::size_t target_count,
+                                     std::size_t pair_count,
+                                     std::size_t vlmax)
+{
+  return pair_count >= kPointToPlaneLLSMinIndexedPairs &&
+         vlmax <= PointToPlaneLLSRowBlock::max_rows &&
+         source_count <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointSource>() &&
+         target_count <= pcl::rvv::rvvMaxU32ByteOffsetElements<PointTarget>();
+}
+
+template <bool IndexedTarget,
+          typename PointSource,
+          typename PointTarget,
+          typename PairRecords>
+inline bool
+buildPointToPlaneLLSIndexedBlockRVV(const pcl::PointCloud<PointSource>& cloud_src,
+                                    const pcl::PointCloud<PointTarget>& cloud_tgt,
+                                    const PairRecords& pairs,
+                                    const pcl::Indices* indices_tgt,
+                                    PointToPlaneLLSNormalEquation& eq)
+{
+  using SrcLayout = pcl::rvv::RVVXYZFloatLayout<PointSource>;
+  using TgtLayout = pcl::rvv::RVVXYZNormalFloatLayout<PointTarget>;
+  // The common indexed helpers require the actual point type to be standard-layout.
+  // The registered layout traits also accept some wrappers around a standard-layout
+  // POD.
+  if constexpr (!SrcLayout::value || !TgtLayout::value ||
+                !std::is_standard_layout_v<PointSource> ||
+                !std::is_standard_layout_v<PointTarget> ||
+                alignof(PointSource) < alignof(float) ||
+                alignof(PointTarget) < alignof(float) ||
+                sizeof(pcl::index_t) != sizeof(std::uint32_t) ||
+                !std::is_standard_layout_v<pcl::Correspondence>) {
+    return false;
+  }
+  else {
+    const std::size_t nr_points = pairs.size();
+    if constexpr (!IndexedTarget) {
+      if (cloud_tgt.size() != nr_points)
+        return false;
+    }
+    else if constexpr (!std::is_same_v<PairRecords, pcl::Correspondences>) {
+      if (!indices_tgt || indices_tgt->size() != nr_points)
+        return false;
+    }
+    const std::size_t vlmax = __riscv_vsetvlmax_e32m1();
+    // Like the iterator, assume the supplied indices refer to existing points.
+    // Bound offsets using the original cloud sizes, not the pair-list length.
+    if (!pointToPlaneLLSIndexedRangeSupported<PointSource, PointTarget>(
+            cloud_src.size(), cloud_tgt.size(), nr_points, vlmax))
+      return false;
+
+    const auto* source_base =
+        reinterpret_cast<const std::uint8_t*>(cloud_src.points.data());
+    const auto* target_base =
+        reinterpret_cast<const std::uint8_t*>(cloud_tgt.points.data());
+    const auto load_rows = [&](std::size_t i,
+                               std::size_t vl,
+                               vfloat32m1_t& a,
+                               vfloat32m1_t& b,
+                               vfloat32m1_t& c,
+                               vfloat32m1_t& d,
+                               vfloat32m1_t& nx,
+                               vfloat32m1_t& ny,
+                               vfloat32m1_t& nz,
+                               vbool32_t& keep) {
+      loadPointToPlaneLLSIndexedReductionVectors<IndexedTarget,
+                                                 PointSource,
+                                                 PointTarget>(source_base,
+                                                              target_base,
+                                                              pairs,
+                                                              indices_tgt,
+                                                              i,
+                                                              vl,
+                                                              a,
+                                                              b,
+                                                              c,
+                                                              d,
+                                                              nx,
+                                                              ny,
+                                                              nz,
+                                                              keep);
+    };
+    accumulatePointToPlaneLLSBlocks(nr_points, load_rows, eq);
+    return true;
+  }
+}
+
+// A finite equation can still fail the protected solve. Start over from
+// the original pairs without allocating index copies or virtual iterators.
+template <bool IndexedTarget,
+          typename PointSource,
+          typename PointTarget,
+          typename PairRecords>
+inline void
+retryPointToPlaneLLSIndexed(const pcl::PointCloud<PointSource>& source,
+                            const pcl::PointCloud<PointTarget>& target,
+                            const PairRecords& pairs,
+                            const pcl::Indices* indices_tgt,
+                            Eigen::Matrix4f& transformation_matrix)
+{
+  PointToPlaneLLSNormalEquation eq;
+  for (std::size_t i = 0; i < pairs.size(); ++i) {
+    const PointSource* src;
+    const PointTarget* tgt;
+    if constexpr (std::is_same_v<PairRecords, pcl::Correspondences>) {
+      src = &source[pairs[i].index_query];
+      tgt = &target[pairs[i].index_match];
+    }
+    else {
+      src = &source[pairs[i]];
+      if constexpr (IndexedTarget)
+        tgt = &target[(*indices_tgt)[i]];
+      else
+        tgt = &target[i];
+    }
+    accumulatePointToPlaneLLSPair(src, tgt, eq);
+  }
+  const auto x = solvePointToPlaneLLSOrdinary(eq);
+  constructPointToPlaneLLSTransformationMatrix(x, transformation_matrix);
+}
+
+template <bool IndexedTarget,
+          typename PointSource,
+          typename PointTarget,
+          typename PairRecords,
+          typename Scalar>
+inline bool
+estimatePointToPlaneLLSIndexedRVV(const pcl::PointCloud<PointSource>& cloud_src,
+                                  const pcl::PointCloud<PointTarget>& cloud_tgt,
+                                  const PairRecords& pairs,
+                                  const pcl::Indices* indices_tgt,
+                                  Eigen::Matrix<Scalar, 4, 4>& transformation_matrix)
+{
+  if constexpr (std::is_same_v<Scalar, float>) {
+    // Preserve the loss diagnostic provided by the iterator in debug mode.
+    if (pairs.size() < kPointToPlaneLLSMinIndexedPairs ||
+        pcl::console::isVerbosityLevelEnabled(pcl::console::L_DEBUG))
+      return false;
+    PointToPlaneLLSNormalEquation eq;
+    if (!buildPointToPlaneLLSIndexedBlockRVV<IndexedTarget>(
+            cloud_src, cloud_tgt, pairs, indices_tgt, eq) ||
+        !eq.ata.allFinite() || !eq.atb.allFinite())
+      return false;
+    if (!trySolvePointToPlaneLLSNormalEquation(eq, transformation_matrix))
+      retryPointToPlaneLLSIndexed<IndexedTarget>(
+          cloud_src, cloud_tgt, pairs, indices_tgt, transformation_matrix);
+    return true;
+  }
+  return false;
+}
+
+#endif // __RVV10__
 } // namespace detail
-#endif
 
 template <typename PointSource, typename PointTarget, typename Scalar>
 inline void
@@ -572,6 +931,12 @@ TransformationEstimationPointToPlaneLLS<PointSource, PointTarget, Scalar>::
     return;
   }
 
+#if defined(__RVV10__)
+  if (detail::estimatePointToPlaneLLSIndexedRVV<false>(
+          cloud_src, cloud_tgt, indices_src, nullptr, transformation_matrix))
+    return;
+#endif
+
   ConstCloudIterator<PointSource> source_it(cloud_src, indices_src);
   ConstCloudIterator<PointTarget> target_it(cloud_tgt);
   estimateRigidTransformation(source_it, target_it, transformation_matrix);
@@ -596,6 +961,12 @@ TransformationEstimationPointToPlaneLLS<PointSource, PointTarget, Scalar>::
     return;
   }
 
+#if defined(__RVV10__)
+  if (detail::estimatePointToPlaneLLSIndexedRVV<true>(
+          cloud_src, cloud_tgt, indices_src, &indices_tgt, transformation_matrix))
+    return;
+#endif
+
   ConstCloudIterator<PointSource> source_it(cloud_src, indices_src);
   ConstCloudIterator<PointTarget> target_it(cloud_tgt, indices_tgt);
   estimateRigidTransformation(source_it, target_it, transformation_matrix);
@@ -609,6 +980,12 @@ TransformationEstimationPointToPlaneLLS<PointSource, PointTarget, Scalar>::
                                 const pcl::Correspondences& correspondences,
                                 Matrix4& transformation_matrix) const
 {
+#if defined(__RVV10__)
+  if (detail::estimatePointToPlaneLLSIndexedRVV<true>(
+          cloud_src, cloud_tgt, correspondences, nullptr, transformation_matrix))
+    return;
+#endif
+
   ConstCloudIterator<PointSource> source_it(cloud_src, correspondences, true);
   ConstCloudIterator<PointTarget> target_it(cloud_tgt, correspondences, false);
   estimateRigidTransformation(source_it, target_it, transformation_matrix);
@@ -655,98 +1032,13 @@ TransformationEstimationPointToPlaneLLS<PointSource, PointTarget, Scalar>::
                                 Matrix4& transformation_matrix) const
 {
   using Vector6d = Eigen::Matrix<double, 6, 1>;
-  using Matrix6d = Eigen::Matrix<double, 6, 6>;
-
-  Matrix6d ATA;
-  Vector6d ATb;
-  ATA.setZero();
-  ATb.setZero();
-
-  // Approximate as a linear least squares problem
+  detail::PointToPlaneLLSNormalEquation eq;
   while (source_it.isValid() && target_it.isValid()) {
-    if (!std::isfinite(source_it->x) || !std::isfinite(source_it->y) ||
-        !std::isfinite(source_it->z) || !std::isfinite(target_it->x) ||
-        !std::isfinite(target_it->y) || !std::isfinite(target_it->z) ||
-        !std::isfinite(target_it->normal_x) || !std::isfinite(target_it->normal_y) ||
-        !std::isfinite(target_it->normal_z)) {
-      ++target_it;
-      ++source_it;
-      continue;
-    }
-
-    const float& sx = source_it->x;
-    const float& sy = source_it->y;
-    const float& sz = source_it->z;
-    const float& dx = target_it->x;
-    const float& dy = target_it->y;
-    const float& dz = target_it->z;
-    const float& nx = target_it->normal[0];
-    const float& ny = target_it->normal[1];
-    const float& nz = target_it->normal[2];
-
-    double a = nz * sy - ny * sz;
-    double b = nx * sz - nz * sx;
-    double c = ny * sx - nx * sy;
-
-    //    0  1  2  3  4  5
-    //    6  7  8  9 10 11
-    //   12 13 14 15 16 17
-    //   18 19 20 21 22 23
-    //   24 25 26 27 28 29
-    //   30 31 32 33 34 35
-
-    ATA.coeffRef(0) += a * a;
-    ATA.coeffRef(1) += a * b;
-    ATA.coeffRef(2) += a * c;
-    ATA.coeffRef(3) += a * nx;
-    ATA.coeffRef(4) += a * ny;
-    ATA.coeffRef(5) += a * nz;
-    ATA.coeffRef(7) += b * b;
-    ATA.coeffRef(8) += b * c;
-    ATA.coeffRef(9) += b * nx;
-    ATA.coeffRef(10) += b * ny;
-    ATA.coeffRef(11) += b * nz;
-    ATA.coeffRef(14) += c * c;
-    ATA.coeffRef(15) += c * nx;
-    ATA.coeffRef(16) += c * ny;
-    ATA.coeffRef(17) += c * nz;
-    ATA.coeffRef(21) += nx * nx;
-    ATA.coeffRef(22) += nx * ny;
-    ATA.coeffRef(23) += nx * nz;
-    ATA.coeffRef(28) += ny * ny;
-    ATA.coeffRef(29) += ny * nz;
-    ATA.coeffRef(35) += nz * nz;
-
-    double d = nx * dx + ny * dy + nz * dz - nx * sx - ny * sy - nz * sz;
-    ATb.coeffRef(0) += a * d;
-    ATb.coeffRef(1) += b * d;
-    ATb.coeffRef(2) += c * d;
-    ATb.coeffRef(3) += nx * d;
-    ATb.coeffRef(4) += ny * d;
-    ATb.coeffRef(5) += nz * d;
-
+    detail::accumulatePointToPlaneLLSPair(source_it, target_it, eq);
     ++target_it;
     ++source_it;
   }
-
-  ATA.coeffRef(6) = ATA.coeff(1);
-  ATA.coeffRef(12) = ATA.coeff(2);
-  ATA.coeffRef(13) = ATA.coeff(8);
-  ATA.coeffRef(18) = ATA.coeff(3);
-  ATA.coeffRef(19) = ATA.coeff(9);
-  ATA.coeffRef(20) = ATA.coeff(15);
-  ATA.coeffRef(24) = ATA.coeff(4);
-  ATA.coeffRef(25) = ATA.coeff(10);
-  ATA.coeffRef(26) = ATA.coeff(16);
-  ATA.coeffRef(27) = ATA.coeff(22);
-  ATA.coeffRef(30) = ATA.coeff(5);
-  ATA.coeffRef(31) = ATA.coeff(11);
-  ATA.coeffRef(32) = ATA.coeff(17);
-  ATA.coeffRef(33) = ATA.coeff(23);
-  ATA.coeffRef(34) = ATA.coeff(29);
-
-  // Solve A*x = b
-  Vector6d x = static_cast<Vector6d>(ATA.inverse() * ATb);
+  const Vector6d x = detail::solvePointToPlaneLLSOrdinary(eq);
 
   // Construct the transformation matrix from x
   constructTransformationMatrix(
